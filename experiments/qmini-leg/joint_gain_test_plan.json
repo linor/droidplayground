@@ -1,0 +1,63 @@
+{
+  "_comment": "Per-joint kp/kd test on the stand (joint_gain_test.py on the robot, joint_gain_test_sim.py in Isaac, analyze_joint_gain_test.py for the comparison). One joint type at a time, both legs together, the right leg mirrored (right delta = -left delta). For every kp x kd combination: settle, steps (each level held step_hold_s), then a log sine sweep. Gains are OUTPUT-side, the same units as robot_config*.json (robot_config_qmini_walk.json: yaw 55/2, roll 360/18, pitch 75/2, knee 45/2, ankle 30/2). Joints not under test hold test_pose at the robot config's gains. Angles in degrees, deploy convention (0 = the reference stand pose).",
+  "control_dt": 0.02,
+  "test_pose_deg": {
+    "_comment": "Legs lifted off the stand: FK lowest heel/toe point ~4.8 cm above the stand pose (joint_gain_test.py --dry-run prints the clearance over every motion). Right side mirrored automatically.",
+    "left_hip_yaw": 0.0,
+    "left_hip_roll": 0.0,
+    "left_hip_pitch": -25.0,
+    "left_knee": 35.0,
+    "left_ankle": 0.0
+  },
+  "pose_move_s": 3.0,
+  "settle_s": 1.0,
+  "step_hold_s": 0.8,
+  "chirp_s": 10.0,
+  "chirp_f0_hz": 0.5,
+  "chirp_f1_hz": 6.0,
+  "chirp_taper_s": 0.5,
+  "rest_s": 0.5,
+  "_chatter_comment": "Chatter guard: mean |second difference| of the measured angle over the last chatter_window_s of every hold (settle/step/rest). A slow settle barely registers (a 1 deg exponential with tau 0.27 s gives ~0.005), an oscillation does (0.3 deg at 10 Hz gives ~0.5). Past the threshold the combination stops, the joint goes back to the config gains, and combinations with >= kp and <= kd are skipped.",
+  "chatter_d2_deg": 0.15,
+  "chatter_window_s": 0.3,
+  "max_track_err_margin_deg": 6.0,
+  "pause_temp_c": 45.0,
+  "resume_temp_c": 40.0,
+  "groups": {
+    "ankle": {
+      "joint": "ankle",
+      "step_levels_deg": [1, 3, 6],
+      "chirp_amp_deg": 3.0,
+      "kp": [30, 60, 90, 120, 150],
+      "kd": [2, 4, 8]
+    },
+    "knee": {
+      "joint": "knee",
+      "step_levels_deg": [1, 3, 6],
+      "chirp_amp_deg": 3.0,
+      "kp": [45, 90, 135, 180],
+      "kd": [2, 4, 8]
+    },
+    "hip_pitch": {
+      "joint": "hip_pitch",
+      "step_levels_deg": [1, 3, 6],
+      "chirp_amp_deg": 3.0,
+      "kp": [75, 150, 225, 300],
+      "kd": [2, 4, 8]
+    },
+    "hip_roll": {
+      "joint": "hip_roll",
+      "step_levels_deg": [1, 2, 4],
+      "chirp_amp_deg": 2.0,
+      "kp": [360, 720, 1080],
+      "kd": [18, 36, 54]
+    },
+    "hip_yaw": {
+      "joint": "hip_yaw",
+      "step_levels_deg": [1, 3, 6],
+      "chirp_amp_deg": 3.0,
+      "kp": [55, 110, 165],
+      "kd": [2, 4, 6]
+    }
+  }
+}
