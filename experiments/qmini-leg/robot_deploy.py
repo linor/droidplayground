@@ -353,9 +353,51 @@ class PolicyMismatchError(RuntimeError):
     pass
 
 
+def check_joint_gains(meta: dict, robot_cfg: RobotConfig, logger: logging.Logger,
+                      allow_mismatch: bool = False) -> None:
+    """The robot config's kp/kd must equal the gains the policy was TRAINED with
+    (2026-12-01). A policy's corrections are sized for how far and how fast the
+    joints follow: the stage-12 policy run on the stage-13 sim (2-4x stiffer
+    joints) over-corrects and falls 7.2x per robot-minute, and the 2026-10-05
+    test of higher deploy gains without a retrain leaned the robot back. Nothing
+    but the config file name used to stop that combination.
+    export_policy_for_deployment.py writes meta["joint_gains"] from the run's
+    params/env.yaml -- output-side kp/kd, the same units as robot_config.json.
+    Bundles exported before this have no joint_gains: warn only."""
+    trained = (meta.get("joint_gains") or {}).get("joints")
+    if not trained:
+        logger.warning(
+            "Policy metadata has no joint_gains (exported before 2026-12-01): can't "
+            "check the robot config's kp/kd against training. Make sure --config "
+            "matches the stage this bundle was trained in.")
+        return
+    bad = []
+    for joint in robot_cfg.joints:
+        want = trained.get(joint.name)
+        if want is None:
+            bad.append(f"{joint.name}: not in the policy's joint_gains")
+            continue
+        for key, have in (("kp", joint.kp), ("kd", joint.kd)):
+            if want.get(key) is None or abs(have - want[key]) > 1e-6 * max(1.0, abs(want[key])):
+                bad.append(f"{joint.name} {key} {have:g} (trained {want.get(key)})")
+    if not bad:
+        logger.info("Joint gains match training (%s)", ", ".join(
+            f"{j.name} {j.kp:g}/{j.kd:g}" for j in robot_cfg.joints if j.name.startswith("left_")))
+        return
+    msg = ("Robot config kp/kd differ from the gains this policy was trained with:\n  "
+           + "\n  ".join(bad)
+           + "\nUse the robot config of the stage this bundle came from "
+             "(stage 13+: robot_config_qmini_walk_stage13.json, stage <=12: robot_config_qmini_walk.json).")
+    if allow_mismatch:
+        logger.warning("%s\n--allow-gain-mismatch set: running anyway.", msg)
+        return
+    raise PolicyMismatchError(msg + "\n(--allow-gain-mismatch overrides this for a deliberate gain test.)")
+
+
 def load_and_verify_policy(
     policy_path: Path, meta_path: Path, robot_cfg: RobotConfig, logger: logging.Logger,
     action_smoothing: float | None = None,
+    allow_gain_mismatch: bool = False,
 ):
     """
     Loads the TorchScript policy and cross-checks its metadata sidecar
@@ -480,6 +522,8 @@ def load_and_verify_policy(
                     f"0.5 deg. This anchor pose must match training's "
                     f"default_joint_pos or every commanded target will be offset."
                 )
+
+    check_joint_gains(meta, robot_cfg, logger, allow_gain_mismatch)
 
     policy = torch.jit.load(str(policy_path), map_location="cpu")
     policy.eval()
@@ -2034,6 +2078,11 @@ def main():
              "'RATE LIMIT' warning, so check the log afterwards.",
     )
     parser.add_argument(
+        "--allow-gain-mismatch", action="store_true",
+        help="Run even when --config's kp/kd differ from the gains in the bundle's "
+             "policy.meta.json (joint_gains). Only for a deliberate deploy-gain test.",
+    )
+    parser.add_argument(
         "--action-smoothing", type=float, default=1.0,
         help="EMA low-pass factor applied to the final decoded joint "
              "target every step, same formula as qmini_leg_env.py's "
@@ -2135,6 +2184,7 @@ def main():
             policy, meta = load_and_verify_policy(
                 args.policy, args.policy_meta, robot_cfg, logger,
                 action_smoothing=args.action_smoothing,
+                allow_gain_mismatch=args.allow_gain_mismatch,
             )
             policy_joint_order = meta["joint_order"]
             if meta.get("action_mode") == "residual":

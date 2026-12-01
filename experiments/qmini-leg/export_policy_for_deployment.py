@@ -174,6 +174,53 @@ def load_policy(checkpoint_path: Path, obs_dim: int, action_dim: int,
     return traced, "traced_from_state_dict"
 
 
+def training_joint_gains(checkpoint_path: Path, joint_order, env_yaml: Path | None = None):
+    """Per-joint {"kp", "kd"} the policy was trained with, read from the run's
+    params/env.yaml (Isaac Lab writes it next to the checkpoints). The sim's
+    actuator stiffness/damping are output-side Nm/rad and Nm*s/rad -- the same
+    units as robot_config.json's kp/kd (robot_deploy.py divides by gear^2), so
+    robot_deploy.py can compare them 1:1 and refuse a config that doesn't match.
+    actuator_stiffness_scale (stages 11-12) is a sim-only correction for soft
+    real joints and is deliberately NOT applied: the deploy gains must equal
+    the NOMINAL sim gains. Returns None when env.yaml can't be found."""
+    import re
+    import yaml
+
+    env_yaml = env_yaml or Path(checkpoint_path).parent / "params" / "env.yaml"
+    if not env_yaml.exists():
+        return None
+
+    class _Loader(yaml.SafeLoader):
+        pass
+
+    def _any(loader, suffix, node):   # python/tuple etc. -> plain data
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        return loader.construct_scalar(node)
+    _Loader.add_multi_constructor("tag:yaml.org,2002:python/", _any)
+
+    cfg = yaml.load(env_yaml.read_text(), Loader=_Loader)
+    actuators = cfg["robot_cfg"]["actuators"]
+
+    def lookup(value, joint):
+        if isinstance(value, dict):
+            hits = [v for k, v in value.items() if re.fullmatch(k, joint)]
+            return float(hits[0]) if hits else None
+        return None if value is None else float(value)
+
+    gains = {}
+    for joint in joint_order:
+        for act in actuators.values():
+            if any(re.fullmatch(e, joint) for e in act["joint_names_expr"]):
+                gains[joint] = {"kp": lookup(act["stiffness"], joint), "kd": lookup(act["damping"], joint)}
+                break
+        else:
+            raise SystemExit(f"{env_yaml}: no actuator group matches joint '{joint}'")
+    return {"source": str(env_yaml), "joints": gains}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -217,6 +264,10 @@ def main():
     )
     parser.add_argument("--action-clip", type=float, default=1.0,
                         help="Residual policies: the env's residual_action_clip (actions are clamped to +-this).")
+    parser.add_argument("--env-yaml", type=Path, default=None,
+                        help="Training env.yaml to read the joint kp/kd from (default: the checkpoint's "
+                             "params/env.yaml). Written to policy.meta.json as joint_gains; robot_deploy.py "
+                             "refuses a robot config with different gains.")
     parser.add_argument("--actor-hidden-dims", nargs="+", type=int, default=[128, 128, 128])
     parser.add_argument("--activation", default="elu", choices=["elu", "relu", "tanh"])
     args = parser.parse_args()
@@ -310,6 +361,14 @@ def main():
     }
     if command_meta is not None:
         meta["command"] = command_meta
+    joint_gains = training_joint_gains(args.checkpoint, args.joint_order, args.env_yaml)
+    if joint_gains is None:
+        print("WARNING: no params/env.yaml next to the checkpoint (or --env-yaml) -- the bundle "
+              "won't record its training gains, so robot_deploy.py can't check the robot config.")
+    else:
+        meta["joint_gains"] = joint_gains
+        print("Training gains (output side): " + ", ".join(
+            f"{j} {g['kp']:g}/{g['kd']:g}" for j, g in joint_gains["joints"].items() if j.startswith("left_")))
     if args.residual_actions:
         if command_meta is None:
             raise SystemExit("--residual-actions needs --gait-library")

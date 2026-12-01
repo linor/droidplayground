@@ -733,5 +733,50 @@
     "range_scale": 0.75
   },
   "action_mode": "residual",
-  "action_clip": 1.0
+  "action_clip": 1.0,
+  "joint_gains": {
+    "source": "../../logs/rsl_rl/qmini-walk-residual/2026-10-24_17-06-41/params/env.yaml",
+    "joints": {
+      "left_hip_yaw": {
+        "kp": 55.0,
+        "kd": 2.0
+      },
+      "right_hip_yaw": {
+        "kp": 55.0,
+        "kd": 2.0
+      },
+      "left_hip_roll": {
+        "kp": 360.0,
+        "kd": 18.0
+      },
+      "right_hip_roll": {
+        "kp": 360.0,
+        "kd": 18.0
+      },
+      "left_hip_pitch": {
+        "kp": 75.0,
+        "kd": 2.0
+      },
+      "right_hip_pitch": {
+        "kp": 75.0,
+        "kd": 2.0
+      },
+      "left_knee": {
+        "kp": 45.0,
+        "kd": 2.0
+      },
+      "right_knee": {
+        "kp": 45.0,
+        "kd": 2.0
+      },
+      "left_ankle": {
+        "kp": 30.0,
+        "kd": 2.0
+      },
+      "right_ankle": {
+        "kp": 30.0,
+        "kd": 2.0
+      }
+    }
+  }
 }
