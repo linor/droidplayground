@@ -154,7 +154,10 @@ def load_sim(npz_path: Path) -> list:
                          "kd": float(d["kd"][e]), "side": side, "status": "sim-unstable" if sat > 0.05 else "ok",
                          "peak_temp": None, "target": d["target"][:n, e, si], "actual": d["actual"][:n, e, si],
                          "plan": plan, "sim": (float(d["stiffness_scale"][e]), float(d["damping_scale"][e]),
-                                               int(d["delay"][e]), dt_div)})
+                                               int(d["delay"][e]), dt_div)
+                         + ((float(d["friction"][e]),) if "friction" in d else ())
+                         + ((float(d["roll_armature"][e]),) if "roll_armature" in d and not np.isnan(d["roll_armature"][e]) else ())
+                         + ((float(d["viscous"][e]),) if "viscous" in d else ())})
     return recs
 
 
@@ -240,7 +243,7 @@ def fit_sim(robot: list, sim: list):
         if s["s"] is not None:
             sims[(s["group"], s["kp"], s["kd"])].append(s)
     print("\n=== Sim fit: per robot combination the closest sim setting "
-          "(stiffness scale x, damping scale x, delay ticks, dt/N); cost ~1 = within the tolerances")
+          "(stiffness scale x, damping scale x, delay ticks, dt/N[, joint friction][, roll armature][, viscous]); cost ~1 = within the tolerances")
     total = defaultdict(lambda: defaultdict(list))
     for r in sorted(robot, key=lambda r: (r["group"], r["kp"], r["kd"], r["side"])):
         if r["status"] != "ok" or r["s"] is None:

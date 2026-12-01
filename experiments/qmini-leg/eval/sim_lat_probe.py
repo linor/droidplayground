@@ -8,7 +8,7 @@ parser = argparse.ArgumentParser(); parser.add_argument("--policy", required=Tru
 parser.add_argument("--cmd", default="0,0,0"); parser.add_argument("--friction", type=float, default=0.3); parser.add_argument("--envs", type=int, default=32)
 parser.add_argument("--k", type=float, default=None, help="foot contact stiffness N/m, 0 = rigid"); parser.add_argument("--zeta", type=float, default=None)
 parser.add_argument("--kp", type=float, default=1.0); parser.add_argument("--kd", type=float, default=1.0); parser.add_argument("--delay", default=None, help="lo,hi steps")
-parser.add_argument("--tag", default=""); parser.add_argument("--kp-joint", default=None, help="yaw=0.5,roll=0.6,... per joint-type stiffness scale")
+parser.add_argument("--friction-joint", default=None, help="yaw=0.45,roll=..,... PhysX joint friction (cfg.joint_friction)"); parser.add_argument("--viscous-joint", default=None); parser.add_argument("--tag", default=""); parser.add_argument("--kp-joint", default=None, help="yaw=0.5,roll=0.6,... per joint-type stiffness scale")
 from isaaclab.app import AppLauncher
 AppLauncher.add_app_launcher_args(parser)
 args, hydra = parser.parse_known_args(); sys.argv = [sys.argv[0]] + hydra
@@ -27,6 +27,9 @@ def run(env_cfg, agent_cfg):
     env_cfg.base_mass_randomization_range = (1.0, 1.0); env_cfg.imu_mount_bias_range_deg = 0.0
     if args.k is not None: env_cfg.foot_contact_stiffness = None if args.k == 0 else args.k
     if args.zeta is not None: env_cfg.foot_contact_damping_ratio = args.zeta
+    kv = lambda t: {k: float(v) for k, v in (x.split("=") for x in t.split(","))}
+    if args.friction_joint: env_cfg.joint_friction = kv(args.friction_joint)
+    if args.viscous_joint: env_cfg.joint_viscous_friction = kv(args.viscous_joint)
     if args.delay: lo, hi = (int(v) for v in args.delay.split(",")); env_cfg.action_delay_range_steps = {k: (lo, hi) for k in env_cfg.action_delay_range_steps}
     env = gym.make(args.task, cfg=env_cfg); u = env.unwrapped; r = u.robot
     if args.kp_joint:

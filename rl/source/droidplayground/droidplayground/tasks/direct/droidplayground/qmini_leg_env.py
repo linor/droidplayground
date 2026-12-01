@@ -16,7 +16,7 @@ from isaaclab.utils.math import euler_xyz_from_quat, quat_apply, sample_uniform,
 from isaaclab.utils import configclass
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
-from droidplayground.assets.qmini import QMINI_CFG
+from droidplayground.assets.qmini import QMINI_CFG, build_qmini_cfg
 # from .phase_modulator import PhaseModulator
 from .motion_player import MotionPlayer
 from .gait_library import GaitLibrary, LibraryMotion
@@ -592,6 +592,18 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # as they are: this models the real effective softness (printed parts,
     # friction, motor behaviour), it is not a gain change. None = off.
     actuator_stiffness_scale: dict | None = None
+    # PhysX JOINT friction per joint type (2026-12-01): static = dynamic
+    # coefficient (unitless: the resisting torque scales with the load the
+    # joint transmits) and viscous (N m s/rad). Fitted to the stand test
+    # (joint_gain_test_20261201_134618, joint_gain_test_sim.py
+    # --frictions/--viscous): at nominal gains and no extra delay the robot
+    # matched the sim within a few ms / percent except for this friction --
+    # static error x kp roughly constant (ankle ~0.2-0.4 N m, yaw ~0.6),
+    # yaw tracking at kp 55 0.75 vs 1.02 frictionless. None = off. Scaled
+    # per episode by uniform(*joint_friction_randomization_range).
+    joint_friction: dict | None = None
+    joint_viscous_friction: dict | None = None
+    joint_friction_randomization_range: tuple[float, float] = (1.0, 1.0)
 
     # Push disturbances: every push_interval_range_s (independently
     # randomized and re-randomized per env, see that cfg's comment for why
@@ -3521,6 +3533,54 @@ class QminiWalkStage12EnvCfg(QminiWalkStage11EnvCfg):
     roll_rock_penalty_weight: float = 25.0
 
 
+# Stage 13 gains (output side, = robot_config_qmini_walk_stage13.json), chosen
+# from the stand test joint_gain_test_20261201_134618: tracking at 2.5 Hz on
+# the stand ankle 0.63 -> 0.97, knee 0.86 -> 0.99, hip roll 0.77 -> 0.93, hip
+# yaw 0.75/0.66 -> 0.96/0.94; hip pitch kd 4 cuts its 12 % kd-2 overshoot to
+# 5 %. kd costs tracking (the deploy sends dq = 0), so it stays low. Hip roll:
+# its extra 3x gear stage gives ~9x the reflected rotor inertia (armature
+# 0.18; with 0.02 kd >= 36 was numerically unstable at the training dt, with
+# 0.18 stable, and both fit the stand data at kd 18), 3x the torque, 1/3 the
+# speed.
+STAGE13_GAINS = {
+    "hip_yaw": {"stiffness": 165.0, "damping": 2.0},
+    "hip_roll": {"stiffness": 720.0, "damping": 18.0, "armature": 0.18,
+                 "effort_limit": 54.0, "saturation_effort": 71.1, "velocity_limit": 10.0},
+    "hip_pitch": {"stiffness": 150.0, "damping": 4.0},
+    "knee": {"stiffness": 90.0, "damping": 2.0},
+    "ankle": {"stiffness": 120.0, "damping": 2.0},
+}
+
+
+@configclass
+class QminiWalkStage13EnvCfg(QminiWalkStage12EnvCfg):
+    """Stage 13 (2026-12-01): new joint gains (STAGE13_GAINS) on a sim refitted
+    to the stand test. On the stand the real joints matched the sim at NOMINAL
+    gains with no extra delay; what remained was joint friction (see
+    cfg.joint_friction). With nominal gains + that friction + delay 0 the
+    stage-12 policy reproduces its 10-25 walking log without the stage-11/12
+    stiffness scales: roll rms 4.5 (hw 4.3), weight shift at phase 0.60 +6.0
+    (+6.6), response gain yaw 0.58/0.34 (0.61/0.30), roll 0.80 (0.79), knee
+    0.43 (0.42), pitch 0.76 (0.68); the stage-12 setup (scales + delay 1-2)
+    gave 5.3 / +9.4 / yaw 0.41/0.16. Still off: the ankle follows better in
+    sim while walking (0.49/0.43 vs 0.34/0.25 at kp 30; ankle friction up to
+    0.6 does not change it) -- recheck on the first stage-13 log. The
+    actuation delay was fitted on the old soft joints, whose slow response it
+    absorbed: 0-1 ticks now."""
+    robot_cfg: ArticulationCfg = build_qmini_cfg(STAGE13_GAINS).replace(prim_path="/World/envs/env_.*/Robot")
+    actuator_stiffness_scale: dict | None = None
+    joint_friction: dict | None = {"yaw": 0.45, "roll": 0.45, "pitch": 0.1, "knee": 0.1, "ankle": 0.2}
+    joint_viscous_friction: dict | None = {"yaw": 1.0, "roll": 2.0, "pitch": 0.5, "knee": 0.5, "ankle": 0.0}
+    joint_friction_randomization_range: tuple[float, float] = (0.5, 1.5)
+    action_delay_range_steps: dict = {
+        "yaw": (0, 1),
+        "roll": (0, 1),
+        "pitch": (0, 1),
+        "knee": (0, 1),
+        "ankle": (0, 1),
+    }
+
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
@@ -4082,6 +4142,20 @@ class QminiLegEnv(DirectRLEnv):
                     if joint_name.endswith(suffix):
                         self._default_actuator_gains[name]["stiffness"][:, col] *= scale
             actuator.stiffness[:] = self._default_actuator_gains[name]["stiffness"]
+
+        # joint friction (cfg.joint_friction): per joint, by name suffix
+        self._joint_friction_base = None
+        if self.cfg.joint_friction or self.cfg.joint_viscous_friction:
+            def per_joint(table):
+                vals = [0.0] * self.robot.num_joints
+                for j, jn in enumerate(self.robot.joint_names):
+                    for suffix, v in (table or {}).items():
+                        if jn.endswith(suffix):
+                            vals[j] = float(v)
+                return torch.tensor(vals, device=self.device).repeat(self.num_envs, 1)
+            self._joint_friction_base = (per_joint(self.cfg.joint_friction), per_joint(self.cfg.joint_viscous_friction))
+            self._write_joint_friction(torch.arange(self.num_envs, device=self.device),
+                                       torch.ones(self.num_envs, device=self.device))
 
         # all_env_ids = torch.arange(
         #     self.num_envs,
@@ -5222,6 +5296,7 @@ class QminiLegEnv(DirectRLEnv):
 
         self._randomize_action_delay(env_ids)
         self._randomize_actuator_gains(env_ids)
+        self._randomize_joint_friction(env_ids)
         self._randomize_gyro_bias(env_ids)
         self._randomize_imu_mount_bias(env_ids)
         self._randomize_base_mass(env_ids)
@@ -5314,6 +5389,20 @@ class QminiLegEnv(DirectRLEnv):
         low_s, high_s = self.cfg.push_interval_range_s
         interval_s = sample_uniform(low_s, high_s, (len(env_ids_t),), device=self.device)
         self._steps_until_push[env_ids_t] = torch.clamp((interval_s / self.step_dt).round().long(), min=1)
+
+    def _write_joint_friction(self, env_ids: torch.Tensor, scale: torch.Tensor):
+        static, viscous = self._joint_friction_base
+        mu = static[env_ids] * scale[:, None]
+        self.robot.write_joint_friction_coefficient_to_sim(
+            mu, joint_dynamic_friction_coeff=mu, joint_viscous_friction_coeff=viscous[env_ids] * scale[:, None],
+            env_ids=env_ids)
+
+    def _randomize_joint_friction(self, env_ids: Sequence[int]):
+        low, high = self.cfg.joint_friction_randomization_range
+        if self._joint_friction_base is None or (low == 1.0 and high == 1.0):
+            return
+        env_ids_t = env_ids if torch.is_tensor(env_ids) else torch.as_tensor(list(env_ids), device=self.device)
+        self._write_joint_friction(env_ids_t, sample_uniform(low, high, (len(env_ids_t),), device=self.device))
 
     def _randomize_actuator_gains(self, env_ids: Sequence[int]):
         for name, actuator in self.robot.actuators.items():

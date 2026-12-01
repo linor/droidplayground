@@ -42,6 +42,13 @@ parser.add_argument("--task", default="DroidPlayground-QMini-Walk-Stage12",
 parser.add_argument("--stiffness-scales", default="0.3,0.45,0.6,0.8,1.0")
 parser.add_argument("--damping-scales", default="1.0")
 parser.add_argument("--delays", default="1,2", help="target delay in control ticks (training uses 1-2)")
+parser.add_argument("--frictions", default="0",
+                    help="PhysX joint friction coefficients to sweep (static = dynamic, every joint); unitless, the "
+                         "resisting torque scales with the load the joint transmits")
+parser.add_argument("--viscous", default="0", help="PhysX joint viscous friction coefficients to sweep (every joint)")
+parser.add_argument("--roll-armatures", default="",
+                    help="hip roll armature values to sweep (default: the asset's); its extra 3x gear stage "
+                         "would make the reflected rotor inertia ~9x the other joints'")
 parser.add_argument("--dt-div", type=int, default=1,
                     help="physics dt / N (decimation x N); 1 = the training dt. High kd goes numerically unstable at the training dt")
 parser.add_argument("--hang-height", type=float, default=0.9, help="base height (m); feet ~0.45 m above the ground")
@@ -62,11 +69,12 @@ plan = P.load_plan(args.plan)
 groups = list(plan["groups"]) if not args.groups else [g.strip() for g in args.groups.split(",")]
 floats = lambda s: [float(v) for v in s.split(",") if v.strip()]
 sscales, dscales, delays = floats(args.stiffness_scales), floats(args.damping_scales), [int(v) for v in floats(args.delays)]
+frictions, roll_arms, viscs = floats(args.frictions), (floats(args.roll_armatures) or [None]), floats(args.viscous)
 config_gains = {j["name"]: (float(j["kp"]), float(j["kd"])) for j in json.loads(Path(args.config).read_text())["joints"]}
 
-# one env per (group, kp, kd, stiffness scale, damping scale, delay)
-ENVS = [(g, kp, kd, ss, ds, dl) for g in groups for kp, kd in P.combos(plan["groups"][g])
-        for ss in sscales for ds in dscales for dl in delays]
+# one env per (group, kp, kd, stiffness scale, damping scale, delay, joint friction, hip roll armature, viscous)
+ENVS = [(g, kp, kd, ss, ds, dl, fr, ra, vc) for g in groups for kp, kd in P.combos(plan["groups"][g])
+        for ss in sscales for ds in dscales for dl in delays for fr in frictions for ra in roll_arms for vc in viscs]
 SCHED = {g: P.schedule(plan, plan["groups"][g]) for g in groups}
 T = max(len(s) for s in SCHED.values())
 
@@ -106,13 +114,24 @@ def run(env_cfg, agent_cfg):
             kp0, kd0 = config_gains[dn]
             kp = torch.full((N,), kp0, device=dev)
             kd = torch.full((N,), kd0, device=dev)
-            for e, (g, gkp, gkd, ss, ds, dl) in enumerate(ENVS):
+            for e, (g, gkp, gkd, ss, ds, dl, fr, ra, vc) in enumerate(ENVS):
                 if dn.endswith(plan["groups"][g]["joint"]):
                     kp[e], kd[e] = gkp, gkd
                 kp[e] *= ss
                 kd[e] *= ds
             act.stiffness[:, c] = kp
             act.damping[:, c] = kd
+
+    nj = r.num_joints
+    fr_t = torch.tensor([e[6] for e in ENVS], device=dev)[:, None].repeat(1, nj)
+    r.write_joint_friction_coefficient_to_sim(fr_t, joint_dynamic_friction_coeff=fr_t,
+                                              joint_viscous_friction_coeff=torch.tensor([e[8] for e in ENVS], device=dev)[:, None].repeat(1, nj))
+    if roll_arms != [None]:
+        roll_ids = [idx[n] for n in names if n.endswith("_roll")]
+        arm = r.data.joint_armature.clone()
+        for e, ent in enumerate(ENVS):
+            arm[e, roll_ids] = ent[7]
+        r.write_joint_armature_to_sim(arm)
 
     root = r.data.default_root_state.clone()
     root[:, :3] = u.scene.env_origins
@@ -170,7 +189,7 @@ def run(env_cfg, agent_cfg):
     for e, (g, *_rest) in enumerate(ENVS):
         d = torch.tensor([t[5] for t in SCHED[g]], device=dev)
         delta[: len(d), e] = d
-    delay = torch.tensor([dl for (*_r, dl) in ENVS], device=dev)
+    delay = torch.tensor([e[5] for e in ENVS], device=dev)
     rows = torch.arange(N, device=dev)
     rec = {k: torch.zeros(T, N, 2, device=dev) for k in ("target", "actual", "vel", "tau")}
     hist = [sim_pose.clone() for _ in range(max(delays) + 1)]                # targets of the last ticks
@@ -198,7 +217,8 @@ def run(env_cfg, agent_cfg):
         out, plan=json.dumps(plan), task=args.task, config=args.config, physics_dt=pdt, dt_div=args.dt_div,
         group=np.array([e[0] for e in ENVS]), kp=np.array([e[1] for e in ENVS]), kd=np.array([e[2] for e in ENVS]),
         stiffness_scale=np.array([e[3] for e in ENVS]), damping_scale=np.array([e[4] for e in ENVS]),
-        delay=np.array([e[5] for e in ENVS]), n_ticks=np.array([len(SCHED[e[0]]) for e in ENVS]),
+        delay=np.array([e[5] for e in ENVS]), friction=np.array([e[6] for e in ENVS]),
+        roll_armature=np.array([np.nan if e[7] is None else e[7] for e in ENVS]), viscous=np.array([e[8] for e in ENVS]), n_ticks=np.array([len(SCHED[e[0]]) for e in ENVS]),
         **{k: v.cpu().numpy() for k, v in rec.items()})
     print(f"[JGT-SIM] wrote {out}")
     sys.stdout.flush()
