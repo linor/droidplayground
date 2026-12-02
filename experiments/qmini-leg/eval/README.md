@@ -40,6 +40,7 @@ Then export the bundle (`../export_policy_for_deployment.py ... --residual-actio
 | `hw_lift_cycles.py CSV...` | per gait cycle FK foot lift L/R by command type |
 | `hw_lift_vs_lean.py CSV...` | lean vs L-R lift per zero-command cycle (the "loaded foot can't lift" check) |
 | `hw_phase_profile.py CSV [zero/back/fwd]` | phase-binned foot heights, knee target/actual, clamps, roll |
+| `hw_foot_tilt.py CSV` | phase-binned sideways tilt of each foot in the world (stance foot on its edge = rocking gait); `sim_foot_tilt.py --policy P --task T --headless` is the sim side (also checks the FK against the true foot orientation) |
 | `hw_joint_gain.py CSV...` | per-joint response gain (the number the stage-12 sim fit used) |
 | `real_gait.py CSV` | FK lift summary; also the FK library the `hw_*` scripts load |
 | `lift_windows.py` | FK lift in time windows of one run |
