@@ -12,7 +12,7 @@ from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg
 from isaaclab.envs.common import ViewerCfg
 from isaaclab.sim.spawners.from_files import GroundPlaneCfg, spawn_ground_plane
 from isaaclab.sim.spawners.materials import RigidBodyMaterialCfg
-from isaaclab.utils.math import euler_xyz_from_quat, quat_apply, sample_uniform, wrap_to_pi
+from isaaclab.utils.math import euler_xyz_from_quat, quat_apply, quat_apply_inverse, sample_uniform, wrap_to_pi
 from isaaclab.utils import configclass
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
@@ -3033,6 +3033,22 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # heel strike stay free (the reference foot is lifted there).
     stance_foot_flat_penalty_weight: float = 0.0
     stance_foot_flat_margin_m: float = 0.01
+    # SIDEWAYS stance-foot tilt (2026-12-02): weight * (|tilt| - margin) in
+    # rad, per foot while the reference has it planted. stance_foot_flat only
+    # compares heel and toe height (fore-aft tilt); nothing stopped the policy
+    # from standing on the OUTER EDGE of the stance foot. With no ankle roll
+    # joint and the feet 28 cm apart, rocking the whole robot ~10 deg onto
+    # that edge lifts the other foot ~5 cm -- which is what the stage-12/13
+    # policies learned (stance foot 7-10 deg on its edge on the robot, 13 in
+    # sim; eval/hw_foot_tilt.py, eval/sim_foot_tilt.py). On the robot the
+    # foot slaps back after landing, the body rebounds and the other foot
+    # pops: the double step. The reference's lateral pelvis sway itself tilts
+    # the stance foot ~4 deg with an upright body (unavoidable without ankle
+    # roll), hence the 4 deg margin. Tilt = the foot's up axis (the base's
+    # up axis in the foot frame at spawn, where the foot is flat) against
+    # the horizontal axis across the foot.
+    stance_foot_roll_penalty_weight: float = 0.0
+    stance_foot_roll_margin_deg: float = 4.0
     # Residual BIAS penalty (2026-10-15): weight * sum over joints of the
     # squared running mean (EMA, time constant residual_bias_tau_s ~ one gait
     # cycle) of the clamped residual action. The stage-2 policy at 52k is
@@ -3581,6 +3597,25 @@ class QminiWalkStage13EnvCfg(QminiWalkStage12EnvCfg):
     }
 
 
+@configclass
+class QminiWalkStage14EnvCfg(QminiWalkStage13EnvCfg):
+    """Stage 14 (2026-12-02): keep the stance foot flat and the body still.
+    The first stage-13 hardware test (c33c4ec) and the 10-25 stage-12 log
+    both show a double step and a bouncing body: the policies rock the
+    whole robot onto the OUTER EDGE of the stance foot (robot 7-10 deg, sim
+    13 deg; the reference only ~4 deg) to lift the other foot, and on the
+    robot the foot rebounds after landing and pops the other one. Goal (user):
+    the body should practically not move, the step should come from the legs.
+    New: stance_foot_roll_penalty (sideways foot tilt past 4 deg) and a
+    stronger roll_rock penalty (25 -> 100, margin 3 -> 2 deg; at 25 it cost
+    ~0.07 per step against a foot-swing reward of ~2.7). Resume on stage-13
+    model_440900."""
+    stance_foot_roll_penalty_weight: float = 20.0
+    stance_foot_roll_margin_deg: float = 4.0
+    roll_rock_penalty_weight: float = 100.0
+    roll_rock_margin_deg: float = 2.0
+
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
@@ -3642,6 +3677,16 @@ class QminiLegEnv(DirectRLEnv):
             )
         self._left_foot_body_idx = self.robot.body_names.index(self.cfg.left_foot_body_name)
         self._right_foot_body_idx = self.robot.body_names.index(self.cfg.right_foot_body_name)
+        # each foot's "up" axis in its own body frame = the base's up axis seen
+        # from the foot at spawn (zero/stance joint angles: sole parallel to
+        # the base within ~0.5 deg) -- see cfg.stance_foot_roll_penalty_weight
+        _z = torch.tensor([[0.0, 0.0, 1.0]], device=self.device)
+        _root_q = self.robot.data.root_quat_w[:1]
+        self._foot_up_local = []
+        for _bi in (self._left_foot_body_idx, self._right_foot_body_idx):
+            _foot_q = self.robot.data.body_quat_w[:1, _bi, :]
+            _u = quat_apply_inverse(_foot_q, quat_apply(_root_q, _z))
+            self._foot_up_local.append((_u / _u.norm(dim=-1, keepdim=True)).expand(self.num_envs, 3).clone())
 
         # Heel/toe offsets, broadcast-ready (num_envs, 3) -- see
         # cfg.left/right_heel_local_m and left/right_toe_local_m's
@@ -4885,6 +4930,20 @@ class QminiLegEnv(DirectRLEnv):
             ref_stance_left.float() * torch.clamp(tilt_left - margin, min=0.0)
             + ref_stance_right.float() * torch.clamp(tilt_right - margin, min=0.0)
         )
+        # sideways tilt of each foot (cfg.stance_foot_roll_penalty_weight)
+        def _foot_roll(bi, up_local, heel_w, toe_w):
+            up_w = quat_apply(self.robot.data.body_quat_w[:, bi, :], up_local)
+            along = toe_w - heel_w
+            across = torch.stack((-along[:, 1], along[:, 0], torch.zeros_like(along[:, 0])), dim=-1)   # along x world-z
+            across = across / across.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+            return torch.asin((up_w * across).sum(-1).clamp(-1.0, 1.0))
+        foot_roll_left = _foot_roll(self._left_foot_body_idx, self._foot_up_local[0], left_heel_pos_w, left_toe_pos_w)
+        foot_roll_right = _foot_roll(self._right_foot_body_idx, self._foot_up_local[1], right_heel_pos_w, right_toe_pos_w)
+        roll_margin = math.radians(self.cfg.stance_foot_roll_margin_deg)
+        stance_foot_roll_penalty = self.cfg.stance_foot_roll_penalty_weight * (
+            ref_stance_left.float() * torch.clamp(foot_roll_left.abs() - roll_margin, min=0.0)
+            + ref_stance_right.float() * torch.clamp(foot_roll_right.abs() - roll_margin, min=0.0)
+        )
 
         # Track commanded base xy velocity (currently always zero -- stay
         # in place) -- see cfg.position_reward_weight's comment for why
@@ -5019,6 +5078,7 @@ class QminiLegEnv(DirectRLEnv):
             - step_limit_penalty
             - residual_bound_penalty
             - stance_foot_flat_penalty
+            - stance_foot_roll_penalty
             - residual_bias_penalty
             - body_pitch_penalty
             - roll_bias_penalty
@@ -5047,6 +5107,9 @@ class QminiLegEnv(DirectRLEnv):
             "tracking/residual_bound_penalty": residual_bound_penalty.mean(),
             "tracking/residual_saturation": residual_saturation,
             "tracking/stance_foot_flat_penalty": stance_foot_flat_penalty.mean(),
+            "tracking/stance_foot_roll_penalty": stance_foot_roll_penalty.mean(),
+            "motion/stance_foot_roll_left_deg": torch.rad2deg((foot_roll_left.abs() * ref_stance_left).sum() / ref_stance_left.sum().clamp_min(1)),
+            "motion/stance_foot_roll_right_deg": torch.rad2deg((foot_roll_right.abs() * ref_stance_right).sum() / ref_stance_right.sum().clamp_min(1)),
             "tracking/residual_bias_penalty": residual_bias_penalty.mean(),
             "tracking/body_pitch_penalty": body_pitch_penalty.mean(),
             "tracking/roll_bias_penalty": roll_bias_penalty.mean(),
