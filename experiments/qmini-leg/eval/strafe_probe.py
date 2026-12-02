@@ -58,5 +58,5 @@ def run(env_cfg, agent_cfg):
         print(f"[PROBE]    target_limit penalty/step: pure reference {float(pen_ref[sl].mean()) / cnt:.3f}  zero-cmd reference {float(pen_zero[sl].mean()) / cnt:.3f}  policy targets {float(pen_act[sl].mean()) / cnt:.3f}", flush=True)
         print(f"[PROBE] {g:7s} vy cmd {cmd[1]:+.3f} achieved {float(vel[sl][ok].mean()) / cnt:+.3f}  falls {int(fell[sl].sum())}/{PER}")
         print("[PROBE]    strafe-part rms (deg) / cancel: " + "  ".join(f"{n}={float(amp[j]):.1f}/{float(canc[j]):+.2f}" for j, n in enumerate(names) if float(amp[j]) > 0.3))
-    os._exit(0)
+    sys.stdout.flush(); os._exit(0)
 run()

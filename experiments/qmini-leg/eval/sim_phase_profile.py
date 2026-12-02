@@ -52,5 +52,5 @@ def run(env_cfg, agent_cfg):
     F = np.mean(P, 0); band = lambda f0: F[(fr > f0 * 0.85) & (fr < f0 * 1.15)].max()
     m = (fr > 0.3) & (fr < 3); top = np.argsort(F[m])[::-1][:3]
     print(f"[PROF] roll spectrum (mean over envs, {R.shape[0]*u.step_dt:.0f} s): gait {fg:.2f} Hz, power 1x {band(fg):.1f} 2x {band(2*fg):.1f} 3x {band(3*fg):.1f}; top", ", ".join(f"{fr[m][i]:.2f}Hz" for i in top))
-    os._exit(0)
+    sys.stdout.flush(); os._exit(0)
 run()
