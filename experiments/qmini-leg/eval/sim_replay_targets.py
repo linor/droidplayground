@@ -1,0 +1,125 @@
+"""Sim: play a hardware CSV's joint targets open-loop (no policy) and compare the body's response.
+
+Every 20 ms row's target_deg_<joint> (sim joint convention, degrees) is sent to the sim robot as its
+PD target -- the env's own action pipeline (reference, residual, delay, rate limit) is bypassed.
+Randomization is off (nominal gains, mass, joint friction), ground friction --friction. Prints, per
+gait phase (from the CSV's phase obs), the robot's and the sim's body roll / pitch and the sim's
+L-above-R foot height (lowest heel/toe point). If the sim body tips more/less/earlier than the robot
+under the SAME leg motion, the sim's whole-body dynamics differ from the robot's.
+
+  $I -p eval/sim_replay_targets.py --csv CSV --task <task> [--t0 0 --t1 30] [--friction 0.36]
+        [--k 8000 --zeta 0.5] [--mass-scale 1.0] [--com-dz 0.0] --headless
+"""
+import argparse, sys, os, math, csv
+parser = argparse.ArgumentParser(); parser.add_argument("--csv", required=True); parser.add_argument("--task", required=True)
+parser.add_argument("--t0", type=float, default=0.0); parser.add_argument("--t1", type=float, default=1e9)
+parser.add_argument("--friction", type=float, default=0.36)
+parser.add_argument("--k", type=float, default=None); parser.add_argument("--zeta", type=float, default=None)
+parser.add_argument("--envs", type=int, default=4)
+parser.add_argument("--pitch-hold", type=float, default=0.0, help="virtual rope: body pitch torque gain (N m/rad) "
+                    "pulling the sim pitch onto the CSV's pitch; roll stays free. Open loop the sim tips back without it.")
+parser.add_argument("--pitch-sign", type=float, default=1.0)
+from isaaclab.app import AppLauncher
+AppLauncher.add_app_launcher_args(parser)
+args, hydra = parser.parse_known_args(); sys.argv = [sys.argv[0]] + hydra
+app = AppLauncher(args).app
+import gymnasium as gym, torch, numpy as np
+from isaaclab_tasks.utils.hydra import hydra_task_config
+from isaaclab.utils.math import quat_apply
+import droidplayground.tasks  # noqa
+
+HW = ["left_hip_yaw", "right_hip_yaw", "left_hip_roll", "right_hip_roll", "left_hip_pitch", "right_hip_pitch",
+      "left_knee", "right_knee", "left_ankle", "right_ankle"]
+
+def load_csv(path):
+    rows = []
+    with open(path, errors="ignore") as f:
+        for r in csv.DictReader(f):
+            try:
+                d = {k: float(v) for k, v in r.items() if k and v not in (None, "")}
+            except ValueError:
+                continue
+            if all(f"target_deg_{j}" in d for j in HW) and args.t0 <= d["t_wall"] <= args.t1:
+                rows.append(d)
+    return rows
+
+@hydra_task_config(args.task, "rsl_rl_cfg_entry_point")
+def run(env_cfg, agent_cfg):
+    rows = load_csv(args.csv)
+    env_cfg.scene.num_envs = args.envs; env_cfg.seed = 7
+    env_cfg.episode_length_s = len(rows) * 0.02 + 10.0
+    for name, val in (("base_mass_randomization_range", (1.0, 1.0)), ("joint_friction_randomization_range", (1.0, 1.0)),
+                      ("friction_randomization_range", (args.friction, args.friction)), ("dynamic_friction_ratio_range", (1.0, 1.0)),
+                      ("friction_shape_spread", 0.0), ("push_interval_range_s", (1000.0, 1000.0)),
+                      ("startup_support_duration_range_s", (0.0, 0.0))):
+        if hasattr(env_cfg, name): setattr(env_cfg, name, val)
+    for name, val in (("gain_randomization_range", (1.0, 1.0)), ("joint_zero_offset_range_deg", 0.0),
+                      ("startup_joint_pos_noise_deg", 0.0), ("action_delay_range_steps", (0, 0))):
+        if isinstance(getattr(env_cfg, name, None), dict): setattr(env_cfg, name, {k: val for k in getattr(env_cfg, name)})
+    if args.k is not None: env_cfg.foot_contact_stiffness = args.k
+    if args.zeta is not None: env_cfg.foot_contact_damping_ratio = args.zeta
+    env = gym.make(args.task, cfg=env_cfg); u = env.unwrapped; r = u.robot
+    sim_names = list(r.joint_names)
+    col = []
+    for j in HW:
+        side, rest = j.split("_", 1); short = rest.replace("hip_", "")
+        col.append([i for i, n in enumerate(sim_names) if n.endswith(f"{side}_{short}")][0])
+    T = torch.tensor([[math.radians(d[f"target_deg_{j}"]) for j in HW] for d in rows], device=u.device)
+    tgt = r.data.default_joint_pos.clone()
+    orig_apply = u._apply_action
+    pitch_ref = [0.0]; prev_pitch = [None]
+    zf = torch.zeros(u.num_envs, 1, 3, device=u.device)
+    def apply_action():          # run the env's own bookkeeping, then overwrite the PD targets
+        orig_apply(); r.set_joint_position_target(tgt)
+        if args.pitch_hold > 0:
+            pitch = torch.asin(r.data.projected_gravity_b[:, 1].clamp(-1, 1))
+            rate = (pitch - prev_pitch[0]) / u.physics_dt if prev_pitch[0] is not None else torch.zeros_like(pitch)
+            prev_pitch[0] = pitch.clone()
+            tq = zf.clone(); tq[:, 0, 0] = args.pitch_sign * (-args.pitch_hold * (pitch - pitch_ref[0]) - 0.08 * args.pitch_hold * rate)
+            r.set_external_force_and_torque(zf, tq, body_ids=[0])
+    u._apply_action = apply_action
+    feet = [r.body_names.index(u.cfg.left_foot_body_name), r.body_names.index(u.cfg.right_foot_body_name)]
+    def low_z(li):
+        side = ("left", "right")[li]; q = r.data.body_quat_w[:, feet[li], :]; p = r.data.body_pos_w[:, feet[li], :]
+        h = p + quat_apply(q, getattr(u, f"_{side}_heel_local_offset")); t = p + quat_apply(q, getattr(u, f"_{side}_toe_local_offset"))
+        return torch.minimum(h[:, 2], t[:, 2])
+    obs, _ = env.reset()
+    zero = torch.zeros(u.num_envs, u.cfg.action_space if isinstance(u.cfg.action_space, int) else 10, device=u.device)
+    # ramp from the env's reset pose to the CSV's first targets over 1 s, then hold 2 s
+    start = r.data.joint_pos.clone(); goal = start.clone(); goal[:, col] = T[0]
+    rec = []; fell_at = None
+    with torch.inference_mode():
+        for i in range(150):
+            a_ = min(1.0, i / 50.0); tgt[:] = start + a_ * (goal - start)
+            _, _, te, _, _ = env.step(zero)
+            if bool(te.any()): fell_at = "settle"
+            if i % 10 == 9:
+                gg = r.data.projected_gravity_b[0]; print(f"[REPLAY] settle {(i+1)*0.02:.1f}s roll {math.degrees(math.asin(float(gg[0]))):+.1f} pitch {math.degrees(math.asin(float(gg[1]))):+.1f}", flush=True)
+        z0 = (low_z(0) + low_z(1)) / 2
+        for k, d in enumerate(rows):
+            tgt[:, col] = T[k]; pitch_ref[0] = math.asin(max(-1.0, min(1.0, d["obs_imu_gravity_y"])))
+            _, _, term, trunc, _ = env.step(zero)
+            if bool(term.any()) and fell_at is None: fell_at = d["t_wall"]
+            if os.environ.get("DEBUG") and (k < 10 or k % 100 == 0):
+                gg = r.data.projected_gravity_b[0]; print(f"[DBG] row {k} term {term.tolist()} roll {math.degrees(math.asin(float(gg[0]))):+.1f} pitch {math.degrees(math.asin(float(gg[1]))):+.1f} z {float(r.data.root_pos_w[0,2]):.3f}", flush=True)
+            g = r.data.projected_gravity_b[0].cpu().numpy()
+            ph = (math.atan2(d["obs_phase_sin"], d["obs_phase_cos"]) / (2 * math.pi)) % 1.0
+            hg = (d["obs_imu_gravity_x"], d["obs_imu_gravity_y"])
+            rec.append([ph, math.degrees(math.asin(np.clip(hg[0], -1, 1))), math.degrees(math.asin(np.clip(hg[1], -1, 1))),
+                        math.degrees(math.asin(np.clip(g[0], -1, 1))), math.degrees(math.asin(np.clip(g[1], -1, 1))),
+                        float(100 * (low_z(0) - low_z(1))[0]), float(100 * (low_z(0) - z0)[0]), float(100 * (low_z(1) - z0)[0]),
+                        abs(d.get("obs_command_vx", 0)) + abs(d.get("obs_command_vy", 0)) + abs(d.get("obs_command_wz", 0))])
+    a = np.array(rec)
+    print(f"[REPLAY] {os.path.basename(args.csv)} t {args.t0}..{min(args.t1, rows[-1]['t_wall']):.1f} rows {len(rows)} friction {args.friction} k {args.k} zeta {args.zeta}"
+          f" | sim fell at {fell_at}", flush=True)
+    z = a[a[:, 8] < 1e-3]; print(f"[REPLAY] zero-command rows {len(z)}", flush=True)
+    for name, sel in (("all", a), ("zero", z)):
+        if len(sel) < 50: continue
+        b = np.minimum((sel[:, 0] * 20).astype(int), 19)
+        print(f"[REPLAY] {name}: roll rms hw {np.sqrt((sel[:,1]**2).mean()):.1f} sim {np.sqrt((sel[:,3]**2).mean()):.1f} | pitch rms hw {np.sqrt(((sel[:,2]-sel[:,2].mean())**2).mean()):.1f} sim {np.sqrt(((sel[:,4]-sel[:,4].mean())**2).mean()):.1f}", flush=True)
+        print("[REPLAY] phase | roll hw/sim | pitch hw/sim | sim L-above-R  Lz Rz (cm)", flush=True)
+        for k in range(20):
+            x = sel[b == k].mean(0)
+            print(f"[REPLAY]  {k/20:.2f} | {x[1]:+5.1f} {x[3]:+5.1f} | {x[2]:+5.1f} {x[4]:+5.1f} | {x[5]:+5.1f}  {x[6]:+4.1f} {x[7]:+4.1f}", flush=True)
+    sys.stdout.flush(); os._exit(0)
+run()

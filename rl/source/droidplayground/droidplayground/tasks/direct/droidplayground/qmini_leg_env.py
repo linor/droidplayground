@@ -3616,6 +3616,26 @@ class QminiWalkStage14EnvCfg(QminiWalkStage13EnvCfg):
     roll_rock_margin_deg: float = 2.0
 
 
+@configclass
+class QminiWalkStage15EnvCfg(QminiWalkStage14EnvCfg):
+    """Stage 15 (2026-12-03): stiffer foot contact, fitted to the robot.
+    On the robot (control_loop_20261203_215401) stage 14 hopped on both feet:
+    it dropped stage 13's sideways hip-roll kick, the body never moved onto
+    the stance foot, and the weight shift reversed (roll@0.10 +3.6 / @0.60
+    -2.2; feet lifted ~2 cm). eval/sim_replay_targets.py plays the robot's
+    own joint targets in sim (with a pitch-only virtual rope). At k 8000
+    the sim body tipped ~2x more than the robot (stage-13 log: roll rms 13.4
+    vs 4.8), so stage 14's small kick only worked in sim. Against both logs,
+    k 40000 fits best: roll profile error 1.5 / 3.9 deg (k8000: 2.9 / 7.4),
+    sim lift 1.9/2.5 and 5.3/5.0 cm (robot 1.9/2.6 and 6.2/4.7). Closed loop
+    at k 40000 the sim also predicts both hardware results: the stage-13
+    policy shifts its weight the right way (-3.3/+2.0), the stage-14 policy
+    reverses it (+2.3/-2.5). At k 150000 the stage-13 policy reverses too
+    (too stiff). Rewards unchanged from stage 14; resume on stage-14
+    model_468900."""
+    foot_contact_stiffness: float | None = 40000.0
+
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 

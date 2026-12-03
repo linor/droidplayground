@@ -42,6 +42,7 @@ Then export the bundle (`../export_policy_for_deployment.py ... --residual-actio
 | `hw_phase_profile.py CSV [zero/back/fwd]` | phase-binned foot heights, knee target/actual, clamps, roll |
 | `hw_foot_tilt.py CSV` | phase-binned sideways tilt of each foot in the world (stance foot on its edge = rocking gait); `sim_foot_tilt.py --policy P --task T --headless` is the sim side (also checks the FK against the true foot orientation) |
 | `hw_joint_gain.py CSV...` | per-joint response gain (the number the stage-12 sim fit used) |
+| `sim_replay_targets.py` | plays a hardware CSV's joint targets open-loop in sim and compares body roll/pitch per phase plus sim foot lift: does the sim body respond to the SAME leg motion like the robot? (fit contact stiffness etc.) | `$I -p eval/sim_replay_targets.py --csv CSV --task <task> --pitch-hold 100 --pitch-sign -1 [--k 40000] [--t1 37] --headless`; without `--pitch-hold` the open-loop sim tips over backward |
 | `real_gait.py CSV` | FK lift summary; also the FK library the `hw_*` scripts load |
 | `lift_windows.py` | FK lift in time windows of one run |
 
