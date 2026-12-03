@@ -34,6 +34,13 @@ parser.add_argument(
     help="Use the pre-trained checkpoint from Nucleus.",
 )
 parser.add_argument("--real-time", action="store_true", default=False, help="Run in real-time, if possible.")
+parser.add_argument(
+    "--no-randomization",
+    action="store_true",
+    default=False,
+    help="Turn off domain randomization and sensor noise (nominal robot, fixed ground friction) for clean videos."
+    " Commands stay random.",
+)
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -80,6 +87,49 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 import droidplayground.tasks  # noqa: F401
 
 
+def disable_randomization(env_cfg):
+    """Set the qmini walking env's randomization and noise fields to nominal values.
+
+    Fields the task's cfg does not have are skipped, so other tasks are left alone.
+    """
+
+    def _set(name, value):
+        if hasattr(env_cfg, name):
+            setattr(env_cfg, name, value)
+
+    def _per_type(name, value):
+        current = getattr(env_cfg, name, None)
+        if isinstance(current, dict):
+            setattr(env_cfg, name, {k: value for k in current})
+
+    # robot: nominal mass, gains, joint friction, joint zeros, no action delay
+    _set("base_mass_randomization_range", (1.0, 1.0))
+    _set("joint_friction_randomization_range", (1.0, 1.0))
+    _per_type("gain_randomization_range", (1.0, 1.0))
+    _per_type("joint_zero_offset_range_deg", 0.0)
+    _per_type("action_delay_range_steps", (0, 0))
+    _per_type("startup_joint_pos_noise_deg", 0.0)
+    # ground: one fixed friction value
+    _set("friction_randomization_range", (0.5, 0.5))
+    _set("dynamic_friction_ratio_range", (1.0, 1.0))
+    _set("friction_shape_spread", 0.0)
+    # sensors: no noise or bias
+    for name in (
+        "imu_gravity_noise_std_deg",
+        "imu_gyro_noise_std_deg_s",
+        "imu_gyro_bias_range_deg_s",
+        "imu_mount_bias_range_deg",
+        "joint_pos_noise_std_deg",
+        "joint_vel_noise_std_deg_s",
+        "motion_time_noise_std_s",
+    ):
+        _set(name, 0.0)
+    # disturbances: no pushes, no startup support
+    _set("push_interval_range_s", (1000.0, 1000.0))
+    _set("startup_support_duration_range_s", (0.0, 0.0))
+    print("[INFO] Randomization and sensor noise turned off (--no-randomization).")
+
+
 @hydra_task_config(args_cli.task, args_cli.agent)
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     """Play with RSL-RL agent."""
@@ -95,6 +145,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # note: certain randomizations occur in the environment initialization so we set the seed here
     env_cfg.seed = agent_cfg.seed
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
+    if args_cli.no_randomization:
+        disable_randomization(env_cfg)
 
     # specify directory for logging experiments
     log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
