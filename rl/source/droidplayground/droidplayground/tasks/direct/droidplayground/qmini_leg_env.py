@@ -3049,6 +3049,16 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # the horizontal axis across the foot.
     stance_foot_roll_penalty_weight: float = 0.0
     stance_foot_roll_margin_deg: float = 4.0
+    # Planted foot LIFTING (2026-12-05): weight * max(h - margin, 0) in metres
+    # per foot while the reference has it planted, h = the lower of its heel /
+    # toe point above the captured stance height. This is the double step
+    # itself: on the robot (stage 15, control_loop_20261205_133753) the right
+    # foot pops 2.5 cm at phase 0.25-0.40 in every cycle, right after the left
+    # lands early, while the reference still has it planted. Nothing penalized
+    # it: stance_foot_roll only sees the tilt, foot_overswing only the swing
+    # foot.
+    stance_foot_lift_penalty_weight: float = 0.0
+    stance_foot_lift_margin_m: float = 0.005
     # Residual BIAS penalty (2026-10-15): weight * sum over joints of the
     # squared running mean (EMA, time constant residual_bias_tau_s ~ one gait
     # cycle) of the clamped residual action. The stage-2 policy at 52k is
@@ -3634,6 +3644,34 @@ class QminiWalkStage15EnvCfg(QminiWalkStage14EnvCfg):
     (too stiff). Rewards unchanged from stage 14; resume on stage-14
     model_468900."""
     foot_contact_stiffness: float | None = 40000.0
+
+
+@configclass
+class QminiWalkStage16EnvCfg(QminiWalkStage15EnvCfg):
+    """Stage 16 (2026-12-05): no double step. Stage 15 on the robot
+    (control_loop_20261205_133753) walks well, but the right foot pops 2.5 cm
+    (left 1.3) in every cycle right after the other foot lands (phase
+    0.25-0.40 / 0.75-0.90): the body keeps rolling over the landing foot and
+    unloads the planted one. Replaying the robot's joint targets in sim
+    (eval/sim_replay_targets.py) shows why the sim never did this: at floor
+    friction 0.36 the sim robot slides sideways on both feet at 15-24 cm/s at
+    every landing, which soaks up the sideways momentum. Joint stiffness,
+    joint friction, contact stiffness and extra base mass did not change it;
+    floor friction did: roll profile vs the robot corr 0.47 -> 0.54 / 0.66 /
+    0.70 at 0.6 / 0.8 / 1.0, pops 0.2 -> 1.3 cm (robot 2.5); the stage-14
+    log fits equally at 0.36 and 1.0. Closed loop at 1.0 the stage-15 policy
+    double-steps like the robot (R +0.7-0.8 cm at 0.25-0.30, body roll +4.1
+    at 0.25, robot +4.2); at 0.36 it never does. The pull-test friction
+    (0.30-0.36) still holds for slow sliding, so the range keeps its low end
+    and gains a high one. New: stance_foot_lift_penalty (planted foot more
+    than 5 mm up). Weight: with the stage-15 policy at zero command
+    (eval/cmd_terms.py) 60 cost 0.026 per step at friction 1.0 (0.0006 at
+    0.36) against foot_swing 2.2 and stance_foot_roll 0.30, i.e. nothing;
+    500 puts it at ~0.2, the size of the stance-foot roll term, and still
+    ~0.005 at 0.36. Resume on stage-15 model_508899."""
+    friction_randomization_range: tuple[float, float] = (0.25, 1.0)
+    stance_foot_lift_penalty_weight: float = 500.0
+    stance_foot_lift_margin_m: float = 0.005
 
 
 class QminiLegEnv(DirectRLEnv):
@@ -4965,6 +5003,14 @@ class QminiLegEnv(DirectRLEnv):
             + ref_stance_right.float() * torch.clamp(foot_roll_right.abs() - roll_margin, min=0.0)
         )
 
+        # planted foot lifting (cfg.stance_foot_lift_penalty_weight)
+        lift_left = torch.minimum(left_heel_height, left_toe_height)
+        lift_right = torch.minimum(right_heel_height, right_toe_height)
+        lift_margin = self.cfg.stance_foot_lift_margin_m
+        stance_lift_left = ref_stance_left.float() * torch.clamp(lift_left - lift_margin, min=0.0)
+        stance_lift_right = ref_stance_right.float() * torch.clamp(lift_right - lift_margin, min=0.0)
+        stance_foot_lift_penalty = self.cfg.stance_foot_lift_penalty_weight * (stance_lift_left + stance_lift_right)
+
         # Track commanded base xy velocity (currently always zero -- stay
         # in place) -- see cfg.position_reward_weight's comment for why
         # this is velocity, not a position anchor.
@@ -5099,6 +5145,7 @@ class QminiLegEnv(DirectRLEnv):
             - residual_bound_penalty
             - stance_foot_flat_penalty
             - stance_foot_roll_penalty
+            - stance_foot_lift_penalty
             - residual_bias_penalty
             - body_pitch_penalty
             - roll_bias_penalty
@@ -5130,6 +5177,10 @@ class QminiLegEnv(DirectRLEnv):
             "tracking/stance_foot_roll_penalty": stance_foot_roll_penalty.mean(),
             "motion/stance_foot_roll_left_deg": torch.rad2deg((foot_roll_left.abs() * ref_stance_left).sum() / ref_stance_left.sum().clamp_min(1)),
             "motion/stance_foot_roll_right_deg": torch.rad2deg((foot_roll_right.abs() * ref_stance_right).sum() / ref_stance_right.sum().clamp_min(1)),
+            "tracking/stance_foot_lift_penalty": stance_foot_lift_penalty.mean(),
+            # cm above the margin, averaged over the steps the reference has that foot planted
+            "motion/stance_foot_lift_left_cm": 100 * stance_lift_left.sum() / ref_stance_left.sum().clamp_min(1),
+            "motion/stance_foot_lift_right_cm": 100 * stance_lift_right.sum() / ref_stance_right.sum().clamp_min(1),
             "tracking/residual_bias_penalty": residual_bias_penalty.mean(),
             "tracking/body_pitch_penalty": body_pitch_penalty.mean(),
             "tracking/roll_bias_penalty": roll_bias_penalty.mean(),

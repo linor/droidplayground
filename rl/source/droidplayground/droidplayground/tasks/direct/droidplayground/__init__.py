@@ -140,6 +140,17 @@ gym.register(
     },
 )
 
+# Walking stage 16: stage 15 with higher floor friction in training and a planted-foot lift penalty (no double step).
+gym.register(
+    id="DroidPlayground-QMini-Walk-Stage16",
+    entry_point=f"{__name__}.qmini_leg_env:QminiLegEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.qmini_leg_env:QminiWalkStage16EnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_qmini_leg_ppo_cfg:QMiniWalkStage2PPORunnerCfg",
+    },
+)
+
 # Walking stage 8: stage 7 with foot heights from the ground (no stance capture).
 gym.register(
     id="DroidPlayground-QMini-Walk-Stage8",
