@@ -2,6 +2,7 @@
 import argparse, sys, os
 parser = argparse.ArgumentParser(); parser.add_argument("--policy", required=True); parser.add_argument("--library", required=True)
 parser.add_argument("--cmd", required=True); parser.add_argument("--out", required=True)
+parser.add_argument("--friction", type=float, default=0.3)
 from isaaclab.app import AppLauncher
 AppLauncher.add_app_launcher_args(parser)
 args, hydra = parser.parse_known_args(); sys.argv = [sys.argv[0]] + hydra
@@ -15,7 +16,7 @@ def run(env_cfg, agent_cfg):
     env_cfg.scene.num_envs = 64; env_cfg.gait_library_path = args.library
     env_cfg.seed = int(__import__("os").environ.get("SEED", "7"))   # fixed seed: repeatable comparisons
     env_cfg.joint_zero_offset_range_deg = {k: 0.0 for k in env_cfg.joint_zero_offset_range_deg}
-    env_cfg.friction_randomization_range = (0.3, 0.3); env_cfg.dynamic_friction_ratio_range = (1.0, 1.0)
+    env_cfg.friction_randomization_range = (args.friction, args.friction); env_cfg.dynamic_friction_ratio_range = (1.0, 1.0)
     env_cfg.episode_length_s = 14.0
     env = gym.make(T, cfg=env_cfg); u = env.unwrapped
     pol = torch.jit.load(args.policy, map_location=u.device).eval()

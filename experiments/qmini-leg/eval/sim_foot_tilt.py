@@ -1,8 +1,9 @@
 """Sim: validate the hardware FK foot-tilt formula against the true foot orientation, and give the
-sim's phase-binned stance-foot sideways tilt at zero command (deterministic policy, friction 0.3)."""
+sim's phase-binned stance-foot sideways tilt at zero command (deterministic policy, --friction, default 0.3)."""
 import argparse, sys, os, math
 parser = argparse.ArgumentParser(); parser.add_argument("--policy", required=True); parser.add_argument("--task", required=True)
 parser.add_argument("--k", type=float, default=None); parser.add_argument("--zeta", type=float, default=None)
+parser.add_argument("--friction", type=float, default=0.3)
 from isaaclab.app import AppLauncher
 AppLauncher.add_app_launcher_args(parser)
 args, hydra = parser.parse_known_args(); sys.argv = [sys.argv[0]] + hydra
@@ -23,7 +24,7 @@ def foot_R(leg, ang):
 def run(env_cfg, agent_cfg):
     env_cfg.scene.num_envs = 16; env_cfg.episode_length_s = 16.0; env_cfg.seed = 7
     env_cfg.joint_zero_offset_range_deg = {k: 0.0 for k in env_cfg.joint_zero_offset_range_deg}
-    env_cfg.friction_randomization_range = (0.3, 0.3); env_cfg.dynamic_friction_ratio_range = (1.0, 1.0); env_cfg.friction_shape_spread = 0.0
+    env_cfg.friction_randomization_range = (args.friction, args.friction); env_cfg.dynamic_friction_ratio_range = (1.0, 1.0); env_cfg.friction_shape_spread = 0.0
     if args.k is not None: env_cfg.foot_contact_stiffness = args.k
     if args.zeta is not None: env_cfg.foot_contact_damping_ratio = args.zeta
     env = gym.make(args.task, cfg=env_cfg); u = env.unwrapped; r = u.robot

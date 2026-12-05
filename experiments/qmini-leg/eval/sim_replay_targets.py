@@ -8,7 +8,9 @@ L-above-R foot height (lowest heel/toe point). If the sim body tips more/less/ea
 under the SAME leg motion, the sim's whole-body dynamics differ from the robot's.
 
   $I -p eval/sim_replay_targets.py --csv CSV --task <task> [--t0 0 --t1 30] [--friction 0.36]
-        [--k 8000 --zeta 0.5] [--mass-scale 1.0] [--com-dz 0.0] --headless
+        [--k 8000 --zeta 0.5] [--kp-scale roll=0.6] [--joint-friction roll=1.5] [--joint-viscous roll=4]
+        [--add-mass 1.1 --add-at 0,0,0.1] [--joint-err] [--slip] --headless
+[FIT] = zero-command roll phase profile hw vs sim (rmse, corr) and the sim's double-step pops.
 """
 import argparse, sys, os, math, csv
 parser = argparse.ArgumentParser(); parser.add_argument("--csv", required=True); parser.add_argument("--task", required=True)
@@ -19,6 +21,13 @@ parser.add_argument("--envs", type=int, default=4)
 parser.add_argument("--pitch-hold", type=float, default=0.0, help="virtual rope: body pitch torque gain (N m/rad) "
                     "pulling the sim pitch onto the CSV's pitch; roll stays free. Open loop the sim tips back without it.")
 parser.add_argument("--pitch-sign", type=float, default=1.0)
+parser.add_argument("--kp-scale", default="", help="actuator stiffness scale per joint type, e.g. roll=0.6,ankle=0.5")
+parser.add_argument("--joint-friction", default="", help="override joint (Coulomb) friction per type, e.g. roll=1.5")
+parser.add_argument("--joint-viscous", default="", help="override joint viscous friction per type, e.g. roll=4")
+parser.add_argument("--add-mass", type=float, default=0.0, help="kg added to the base as a point mass at --add-at")
+parser.add_argument("--add-at", default="0,0,0", help="where (m, base frame, relative to the base CoM; +x left, +y rear, +z up)")
+parser.add_argument("--slip", action="store_true", help="also print per-phase sideways sliding of each foot while it is down")
+parser.add_argument("--joint-err", action="store_true", help="also print per-phase |actual-target| per joint, hw vs sim")
 from isaaclab.app import AppLauncher
 AppLauncher.add_app_launcher_args(parser)
 args, hydra = parser.parse_known_args(); sys.argv = [sys.argv[0]] + hydra
@@ -41,6 +50,8 @@ def load_csv(path):
                 continue
             if all(f"target_deg_{j}" in d for j in HW) and args.t0 <= d["t_wall"] <= args.t1:
                 rows.append(d)
+    for a, b in zip(rows, rows[1:] + rows[-1:]):   # hw joint error one step aligned: actual(i+1) - target(i)
+        for j in HW: a[f"_act_next_{j}"] = b.get(f"actual_deg_{j}", float("nan"))
     return rows
 
 @hydra_task_config(args.task, "rsl_rl_cfg_entry_point")
@@ -56,6 +67,10 @@ def run(env_cfg, agent_cfg):
     for name, val in (("gain_randomization_range", (1.0, 1.0)), ("joint_zero_offset_range_deg", 0.0),
                       ("startup_joint_pos_noise_deg", 0.0), ("action_delay_range_steps", (0, 0))):
         if isinstance(getattr(env_cfg, name, None), dict): setattr(env_cfg, name, {k: val for k in getattr(env_cfg, name)})
+    def kv(txt): return {a.split("=")[0]: float(a.split("=")[1]) for a in txt.split(",") if a}
+    if args.kp_scale: env_cfg.actuator_stiffness_scale = {**(env_cfg.actuator_stiffness_scale or {}), **kv(args.kp_scale)}
+    if args.joint_friction: env_cfg.joint_friction = {**(env_cfg.joint_friction or {}), **kv(args.joint_friction)}
+    if args.joint_viscous: env_cfg.joint_viscous_friction = {**(env_cfg.joint_viscous_friction or {}), **kv(args.joint_viscous)}
     if args.k is not None: env_cfg.foot_contact_stiffness = args.k
     if args.zeta is not None: env_cfg.foot_contact_damping_ratio = args.zeta
     env = gym.make(args.task, cfg=env_cfg); u = env.unwrapped; r = u.robot
@@ -83,7 +98,18 @@ def run(env_cfg, agent_cfg):
         side = ("left", "right")[li]; q = r.data.body_quat_w[:, feet[li], :]; p = r.data.body_pos_w[:, feet[li], :]
         h = p + quat_apply(q, getattr(u, f"_{side}_heel_local_offset")); t = p + quat_apply(q, getattr(u, f"_{side}_toe_local_offset"))
         return torch.minimum(h[:, 2], t[:, 2])
-    obs, _ = env.reset()
+    obs, _ = env.reset()   # (the env's mass randomization writes masses on reset, so add mass after it)
+    if args.add_mass > 0:        # point mass on the base: new mass, CoM and (parallel-axis) inertia about the new CoM
+        view = r.root_physx_view; ids = torch.arange(u.num_envs); base = 0
+        m = view.get_masses().clone(); c = view.get_coms().clone(); Iv = view.get_inertias().clone()
+        M = float(m[0, base]); d = torch.tensor([float(x) for x in args.add_at.split(",")])
+        def pa(e): return (e @ e) * torch.eye(3) - torch.outer(e, e)
+        sh = args.add_mass * d / (M + args.add_mass)               # CoM shift
+        I = Iv[0, base].reshape(3, 3) + M * pa(-sh) + args.add_mass * pa(d - sh)
+        print(f"[MASS] base {M:.3f} kg + {args.add_mass} at {d.tolist()} | com quat {c[0, base, 3:].tolist()} | total {float(m[0].sum()) + args.add_mass:.2f} kg"
+              f" | base I diag {Iv[0, base].reshape(3, 3).diagonal().tolist()} -> {I.diagonal().tolist()}", flush=True)
+        m[:, base] += args.add_mass; c[:, base, :3] += sh; Iv[:, base] = I.reshape(9)
+        view.set_masses(m, ids); view.set_coms(c, ids); view.set_inertias(Iv, ids)
     zero = torch.zeros(u.num_envs, u.cfg.action_space if isinstance(u.cfg.action_space, int) else 10, device=u.device)
     # ramp from the env's reset pose to the CSV's first targets over 1 s, then hold 2 s
     start = r.data.joint_pos.clone(); goal = start.clone(); goal[:, col] = T[0]
@@ -96,6 +122,14 @@ def run(env_cfg, agent_cfg):
             if i % 10 == 9:
                 gg = r.data.projected_gravity_b[0]; print(f"[REPLAY] settle {(i+1)*0.02:.1f}s roll {math.degrees(math.asin(float(gg[0]))):+.1f} pitch {math.degrees(math.asin(float(gg[1]))):+.1f}", flush=True)
         z0 = (low_z(0) + low_z(1)) / 2
+        def slip_row():
+            ex = quat_apply(r.data.root_quat_w[:1], torch.tensor([[1.0, 0.0, 0.0]], device=u.device))[0]   # base +x (left)
+            ex = ex - ex[2] * torch.tensor([0.0, 0.0, 1.0], device=u.device); ex = ex / ex.norm()
+            out = []
+            for li in (0, 1):
+                v = r.data.body_lin_vel_w[0, feet[li], :]
+                out += [100 * float(v @ ex), float(100 * (low_z(li) - z0)[0])]
+            return out
         for k, d in enumerate(rows):
             tgt[:, col] = T[k]; pitch_ref[0] = math.asin(max(-1.0, min(1.0, d["obs_imu_gravity_y"])))
             _, _, term, trunc, _ = env.step(zero)
@@ -108,7 +142,9 @@ def run(env_cfg, agent_cfg):
             rec.append([ph, math.degrees(math.asin(np.clip(hg[0], -1, 1))), math.degrees(math.asin(np.clip(hg[1], -1, 1))),
                         math.degrees(math.asin(np.clip(g[0], -1, 1))), math.degrees(math.asin(np.clip(g[1], -1, 1))),
                         float(100 * (low_z(0) - low_z(1))[0]), float(100 * (low_z(0) - z0)[0]), float(100 * (low_z(1) - z0)[0]),
-                        abs(d.get("obs_command_vx", 0)) + abs(d.get("obs_command_vy", 0)) + abs(d.get("obs_command_wz", 0))])
+                        abs(d.get("obs_command_vx", 0)) + abs(d.get("obs_command_vy", 0)) + abs(d.get("obs_command_wz", 0))]
+                       + [math.degrees(float(r.data.joint_pos[0, c] - tgt[0, c])) for c in col]
+                       + [d[f"_act_next_{j}"] - d[f"target_deg_{j}"] for j in HW] + slip_row())
     a = np.array(rec)
     print(f"[REPLAY] {os.path.basename(args.csv)} t {args.t0}..{min(args.t1, rows[-1]['t_wall']):.1f} rows {len(rows)} friction {args.friction} k {args.k} zeta {args.zeta}"
           f" | sim fell at {fell_at}", flush=True)
@@ -121,5 +157,22 @@ def run(env_cfg, agent_cfg):
         for k in range(20):
             x = sel[b == k].mean(0)
             print(f"[REPLAY]  {k/20:.2f} | {x[1]:+5.1f} {x[3]:+5.1f} | {x[2]:+5.1f} {x[4]:+5.1f} | {x[5]:+5.1f}  {x[6]:+4.1f} {x[7]:+4.1f}", flush=True)
+        hwr = np.array([np.nanmean(sel[b == k, 1]) for k in range(20)]); smr = np.array([np.nanmean(sel[b == k, 3]) for k in range(20)])
+        pk = lambda lo, hi, f: f(np.array([sel[b == k, 5].mean() for k in range(int(lo * 20), int(hi * 20))]))
+        print(f"[FIT] {name}: roll profile rmse {np.sqrt(((hwr - smr) ** 2).mean()):.2f} corr {np.corrcoef(hwr, smr)[0, 1]:.2f} | "
+              f"sim Rpop {pk(0.20, 0.45, np.min):+.1f} Lpop {pk(0.70, 0.95, np.max):+.1f} cm (phase means) | "
+              f"roll@0.30 hw {hwr[6]:+.1f} sim {smr[6]:+.1f}", flush=True)
+        if args.slip:
+            print("[SLIP] phase | sideways foot velocity while down (cm/s, + = left), L R | share of rows down L R", flush=True)
+            for k in range(20):
+                x = sel[b == k]; dl = x[:, 30] < 0.5; dr = x[:, 32] < 0.5
+                print(f"[SLIP]  {k/20:.2f} | {np.mean(x[dl, 29]) if dl.any() else float('nan'):+6.1f} {np.mean(x[dr, 31]) if dr.any() else float('nan'):+6.1f} | {dl.mean():.2f} {dr.mean():.2f}", flush=True)
+            dt = 0.02; dl = sel[:, 30] < 0.5; dr = sel[:, 32] < 0.5
+            print(f"[SLIP] mean |sideways speed| while down: L {np.abs(sel[dl, 29]).mean():.1f} R {np.abs(sel[dr, 31]).mean():.1f} cm/s", flush=True)
+        if args.joint_err:
+            print("[JERR] phase | actual-target deg, hw/sim: " + " ".join(f"{j.replace('left_', 'L').replace('right_', 'R').replace('hip_', ''):>11s}" for j in HW), flush=True)
+            for k in range(20):
+                x = sel[b == k]
+                print(f"[JERR]  {k/20:.2f} | " + " ".join(f"{np.nanmean(x[:, 19 + i]):+5.1f}/{np.nanmean(x[:, 9 + i]):+5.1f}" for i in range(10)), flush=True)
     sys.stdout.flush(); os._exit(0)
 run()

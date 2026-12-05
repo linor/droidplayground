@@ -22,7 +22,7 @@ Paths below are from `experiments/qmini-leg`. `I` = `.../IsaacLab/isaaclab.sh`,
 | `walk_eval.py` | achieved speed / drift / falls per fixed command, residual and foot-flat stats | `TASK=<task> $I -p eval/walk_eval.py --policy $P --library $LIB --range-scale 0.75 --start-phase 0.0 --headless` (also 0.5) |
 | `sim_cmd_stats.py` | per command: pitch/roll, yaw rate, rate-limit clamps (sim side of `hw_walk_analysis`) | `TASK=<task> ... --policy $P --library $LIB --headless` |
 | `soft_stop_sim.py` | soft stop at each phase: falls during the ramp/hold -> pick `--soft-stop-phases` | `PER=24 ... --policy $P --task <task> --friction 0.3 --phases 0.30,0.35,0.80,0.85 --headless` (phase x 2.2 s = deploy seconds) |
-| `cmd_terms.py` | mean of every reward/log term at one command | `TASK=<task> ... --policy $P --library $LIB --cmd=0.175,0,0 --out terms.json --headless` |
+| `cmd_terms.py` | mean of every reward/log term at one command (`--friction`, default 0.3) | `TASK=<task> ... --policy $P --library $LIB --cmd=0.175,0,0 --out terms.json --headless` |
 | `sim_lat_probe.py` | lateral signature (roll rms, roll spectrum, weight shift at phase 0.10/0.60, per-cycle lift, asym, yaw, per-joint response gain); sim overrides `--k --zeta --kp --kd --kp-joint yaw=..,roll=.. --delay` for sim fitting | `... --policy $P --task <task> --tag name [--cmd=...] --headless` |
 
 Diagnostics used once or twice: `sim_phase_profile.py`, `sim_com_test.py` (base CoM
@@ -43,7 +43,7 @@ Then export the bundle (`../export_policy_for_deployment.py ... --residual-actio
 | `hw_pop_cycles.py CSV` | per zero-command cycle: swing lift, the other foot's pop after landing (double step), roll at 4 phases |
 | `hw_foot_tilt.py CSV` | phase-binned sideways tilt of each foot in the world (stance foot on its edge = rocking gait); `sim_foot_tilt.py --policy P --task T --headless` is the sim side (also checks the FK against the true foot orientation) |
 | `hw_joint_gain.py CSV...` | per-joint response gain (the number the stage-12 sim fit used) |
-| `sim_replay_targets.py` | plays a hardware CSV's joint targets open-loop in sim and compares body roll/pitch per phase plus sim foot lift: does the sim body respond to the SAME leg motion like the robot? (fit contact stiffness etc.) | `$I -p eval/sim_replay_targets.py --csv CSV --task <task> --pitch-hold 100 --pitch-sign -1 [--k 40000] [--t1 37] --headless`; without `--pitch-hold` the open-loop sim tips over backward |
+| `sim_replay_targets.py` | plays a hardware CSV's joint targets open-loop in sim and compares body roll/pitch per phase plus sim foot lift: does the sim body respond to the SAME leg motion like the robot? (fit contact stiffness etc.) | `$I -p eval/sim_replay_targets.py --csv CSV --task <task> --pitch-hold 100 --pitch-sign -1 [--k 40000] [--t1 37] --headless`; without `--pitch-hold` the open-loop sim tips over backward. `[FIT]` line = roll profile error/corr + the sim's double-step pops. Sweep knobs: `--friction`, `--k --zeta`, `--kp-scale roll=0.5`, `--joint-friction`, `--joint-viscous`, `--add-mass 1.1 --add-at 0,0,0.15`; extra tables: `--joint-err` (actual-target per joint, hw vs sim), `--slip` (sideways foot sliding while down) |
 | `real_gait.py CSV` | FK lift summary; also the FK library the `hw_*` scripts load |
 | `lift_windows.py` | FK lift in time windows of one run |
 
