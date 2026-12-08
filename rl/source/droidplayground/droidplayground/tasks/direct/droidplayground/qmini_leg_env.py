@@ -3110,6 +3110,15 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # env-minute), mostly sideways during turns.
     roll_rock_penalty_weight: float = 0.0
     roll_rock_margin_deg: float = 3.0
+    # Body ANGULAR RATE penalty (2026-12-08): weight * sum over pitch and roll
+    # of (|rate| - margin)^2, rad/s, true base angular velocity. On the robot
+    # (stage 16, control_loop_20261208_160530, zero command) the body's pitch
+    # and roll rates spike to 73 / 61 deg/s rms at each lift-off (phase 0 and
+    # 0.5) against ~20 deg/s in the rest of the cycle: a jolt per step from
+    # the policy's push-off kick (residual changes up to 5.9 deg per 20 ms,
+    # the reference 1.3). That jolt is what makes the walk look mechanical.
+    body_rate_penalty_weight: float = 0.0
+    body_rate_margin_dps: float = 30.0
     # Per-SHAPE friction spread (2026-10-18): each collision shape's friction
     # is the env's sampled value x uniform(1 - s, 1 + s), independently -- so
     # the two feet differ. 0 = all shapes equal (as before).
@@ -3672,6 +3681,40 @@ class QminiWalkStage16EnvCfg(QminiWalkStage15EnvCfg):
     friction_randomization_range: tuple[float, float] = (0.25, 1.0)
     stance_foot_lift_penalty_weight: float = 500.0
     stance_foot_lift_margin_m: float = 0.005
+
+
+@configclass
+class QminiWalkStage17EnvCfg(QminiWalkStage16EnvCfg):
+    """Stage 17 (2026-12-08): smoother walking -- authored cadence, level
+    body, no lift-off jolt. Stage 16 on the robot (control_loop_20261208_
+    160530) steps normally but still looks mechanical: the body's pitch and
+    roll rates spike to ~70 deg/s at every lift-off (~20 elsewhere), from the
+    policy's push-off kick, and the body rolls/pitches +-4-5 deg. The user's
+    reference videos step faster with a level body.
+
+    Gait library v8 (gait_library_1x_v8.npz): the authored cadence (time
+    scale 1.0: 1.10 s per cycle in place, 0.78-1.10 s; v7 was 1.5x, 1.65 s),
+    pelvis lean 0 (v7 kept the authored +-2 deg) and 5 cm lateral pelvis sway
+    (v7 3.5). Same stance offsets as v7 (phase-0 pose within 0.04 deg, so the
+    deploy rest pose is unchanged). Over the commands the robot uses: hip
+    roll -13..+13 deg (limit 15, v7 -8..+8), reference speed <= 7.0 deg per
+    20 ms (v7 6.3). command_range_scale 0.5 keeps the robot's commands at
+    +-0.175 / +-0.08 / +-0.30 (the 1x library spans twice that).
+
+    Open-loop playback of the reference alone in the fitted sim
+    (eval/sim_replay_targets.py --library) lifts no foot in any variant tried
+    (cadence 0.7-1.5x, sway 3.5-6.5 cm, level or leaning, stance narrowed or
+    feet mounted 3-5 cm inward): the body tips toward the swing foot. The
+    weight shift has to stay the policy's job; this stage asks it to do that
+    smoothly. New: body_rate_penalty 1.5 per (rad/s)^2 above 30 deg/s on
+    pitch and roll rate (stage-16 policy at zero command, friction 1.0: 0.32
+    per step; sim rates 18/28 deg/s mean, robot 22/29). Resume on stage-16
+    model_548898."""
+    gait_library_path: str | None = str(Path(__file__).parent / "gait_library_1x_v8.npz")
+    command_range_scale: float = 0.5
+    velocity_avg_window_s: float | None = 1.1
+    body_rate_penalty_weight: float = 1.5
+    body_rate_margin_dps: float = 30.0
 
 
 class QminiLegEnv(DirectRLEnv):
@@ -4792,6 +4835,9 @@ class QminiLegEnv(DirectRLEnv):
         roll_rock = (body_roll - self._roll_ema).abs()
         roll_rock_excess = torch.clamp(roll_rock - math.radians(self.cfg.roll_rock_margin_deg), min=0.0)
         roll_rock_penalty = self.cfg.roll_rock_penalty_weight * roll_rock_excess ** 2
+        base_rate = self.robot.data.root_ang_vel_b[:, :2]          # about base +X (left) = pitch rate, +Y (rear) = roll rate
+        rate_excess = torch.clamp(base_rate.abs() - math.radians(self.cfg.body_rate_margin_dps), min=0.0)
+        body_rate_penalty = self.cfg.body_rate_penalty_weight * (rate_excess ** 2).sum(-1)
 
         # Foot-height swing reward -- see cfg.foot_swing_reward_weight's
         # comment for the full rationale. left/right_swing_target is how
@@ -5150,6 +5196,7 @@ class QminiLegEnv(DirectRLEnv):
             - body_pitch_penalty
             - roll_bias_penalty
             - roll_rock_penalty
+            - body_rate_penalty
             - swing_symmetry_penalty
         )
 
@@ -5191,6 +5238,10 @@ class QminiLegEnv(DirectRLEnv):
             "orientation/roll_bias_deg": torch.rad2deg(self._roll_ema).mean(),          # signed, + = leaning left
             "orientation/abs_roll_bias_deg": torch.rad2deg(self._roll_ema.abs()).mean(),
             "tracking/roll_rock_penalty": roll_rock_penalty.mean(),
+            "tracking/body_rate_penalty": body_rate_penalty.mean(),
+            "motion/body_pitch_rate_dps": torch.rad2deg(base_rate[:, 0].abs()).mean(),
+            "motion/body_roll_rate_dps": torch.rad2deg(base_rate[:, 1].abs()).mean(),
+            "motion/body_rate_over_margin_frac": (rate_excess > 0).any(-1).float().mean(),
             "orientation/roll_rock_deg": torch.rad2deg(roll_rock).mean(),               # mean |roll - its cycle average|
             "tracking/rate_clamp_frac": self._rate_clamped.float().mean(),
             "orientation/pitch_deg": torch.rad2deg(body_pitch).mean(),                # signed, + = back
