@@ -21,7 +21,7 @@ for f in files:
     res = {}
     for c in np.unique(cyc):
         m = cyc == c
-        if m.sum() < 60: continue
+        if m.sum() < 40: continue
         k = kind(np.median(cmd[m], 0))
         L = (H['left'][m] - H['right'][m]).max() * 100; R = (H['right'][m] - H['left'][m]).max() * 100
         res.setdefault(k, []).append((t[m][0] - t[0], L, R))

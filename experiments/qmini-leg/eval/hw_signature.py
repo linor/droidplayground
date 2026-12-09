@@ -18,7 +18,7 @@ for f in files:
         C = []
         for c in np.unique(cyc):
             m = cyc == c
-            if m.sum() < 60 or sel[m].mean() < 0.99: continue
+            if m.sum() < 40 or sel[m].mean() < 0.99: continue
             C.append((roll[m].mean(), d[m].max(), (-d[m]).max()))
         if len(C) < 3: continue
         C = np.array(C); L, R = C[:, 1], C[:, 2]
