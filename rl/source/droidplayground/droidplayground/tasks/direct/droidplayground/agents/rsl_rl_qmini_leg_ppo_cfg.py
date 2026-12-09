@@ -19,7 +19,7 @@ from isaaclab_rl.rsl_rl import (
 # rsl_rl_cfg_entry_point before training starts.
 import rsl_rl.runners.on_policy_runner as _rsl_rl_on_policy_runner
 
-from .capped_lr_ppo import CappedLrPPO
+from .capped_lr_ppo import CappedLrPPO, CappedLrPPO3e4
 from .clamped_actor_critic import ClampedActorCritic, ClampedActorCriticWalk
 from .qmini_symmetry import qmini_mirror
 
@@ -27,6 +27,7 @@ _rsl_rl_on_policy_runner.ClampedActorCritic = ClampedActorCritic
 _rsl_rl_on_policy_runner.ClampedActorCriticWalk = ClampedActorCriticWalk
 # Same mechanism for the algorithm class (runner does eval(alg_cfg.pop("class_name"))).
 _rsl_rl_on_policy_runner.CappedLrPPO = CappedLrPPO
+_rsl_rl_on_policy_runner.CappedLrPPO3e4 = CappedLrPPO3e4
 
 
 # rsl_rl prints "Time elapsed" / "ETA" as time.strftime("%H:%M:%S",
@@ -322,3 +323,14 @@ class QMiniWalkStage2PPORunnerCfg(QMiniWalkPPORunnerCfg):
             data_augmentation_func=qmini_mirror,
         )
 
+
+@configclass
+class QMiniWalkStage18PPORunnerCfg(QMiniWalkStage2PPORunnerCfg):
+    """Walking stage 18 on: as stage 2, but the adaptive learning rate is
+    capped at 3e-4 instead of 1e-3 (CappedLrPPO3e4; see capped_lr_ppo.py for
+    the stage-17 collapse at ~573.5k) and starts there."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.algorithm.class_name = "CappedLrPPO3e4"
+        self.algorithm.learning_rate = 3.0e-4

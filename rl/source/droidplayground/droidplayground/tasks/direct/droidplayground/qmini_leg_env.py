@@ -3049,6 +3049,17 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # the horizontal axis across the foot.
     stance_foot_roll_penalty_weight: float = 0.0
     stance_foot_roll_margin_deg: float = 4.0
+    # Measure the stance-foot tilt against the REFERENCE's own tilt instead of
+    # against flat (2026-12-09). The reference holds the body level, so its
+    # stance foot tilts by exactly minus its hip roll (sim fit with the
+    # stage-17 policy: foot roll = -1.00 * hip roll + 1.00 * body roll,
+    # residual 0.15 deg rms). Tilt error = foot roll + reference hip roll,
+    # i.e. body roll minus the hip-roll tracking error. With the 5 cm-sway
+    # library (v8) the reference tilts the foot up to ~10 deg, so the flat
+    # measure made the policy cancel ~70% of the sway (robot log
+    # control_loop_20261209_163735: hip roll target 5.3 deg peak-to-peak vs
+    # reference 17.8) and kick the weight over at lift-off instead.
+    stance_foot_roll_relative_to_reference: bool = False
     # Planted foot LIFTING (2026-12-05): weight * max(h - margin, 0) in metres
     # per foot while the reference has it planted, h = the lower of its heel /
     # toe point above the captured stance height. This is the double step
@@ -3717,6 +3728,30 @@ class QminiWalkStage17EnvCfg(QminiWalkStage16EnvCfg):
     body_rate_margin_dps: float = 30.0
 
 
+@configclass
+class QminiWalkStage18EnvCfg(QminiWalkStage17EnvCfg):
+    """Stage 18 (2026-12-09): let the policy follow the reference's sideways
+    sway. Stage 17 on the robot (control_loop_20261209_163735): calmer body
+    (pitch/roll rates 20/30 vs 30/37 deg/s rms), no double step, but the feet
+    barely lift (2.4/2.5 vs 5.2/4.2 cm) and there is no weight shift before a
+    step (roll at phase 0.10/0.60 +0.7/-0.4 vs -4.2/+2.3); right turns weak.
+    The v8 reference sways the hips +-9 deg (17.8 deg peak-to-peak) to put the
+    pelvis over the stance foot; the policy commanded only 5.3 deg
+    peak-to-peak, because with the body level and no ankle roll that sway
+    tilts the stance foot up to ~10 deg and stance_foot_roll_penalty started
+    at 4 deg from flat. Without the sway the weight had to go over with a
+    kick at lift-off, which the sim body follows more than the robot does
+    (replay of the robot's targets: sim -3.6 deg at phase 0.10, robot +0.8).
+    Now the foot tilt is measured against the reference's own tilt
+    (stance_foot_roll_relative_to_reference); everything else as stage 17.
+    The rounded soles roll on their edge with the sway; edge ROCKING of the
+    whole body (the stage-13/14 double step) still costs via the relative
+    tilt (it includes body roll), roll_rock and the planted-foot lift
+    penalty. Resume on stage-17 model_572900 (before the ~573.5k collapse)
+    with the learning rate capped at 3e-4 (QMiniWalkStage18PPORunnerCfg)."""
+    stance_foot_roll_relative_to_reference: bool = True
+
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
@@ -4052,6 +4087,8 @@ class QminiLegEnv(DirectRLEnv):
         self._left_knee_idx = left_knee_idx
         self._left_pitch_act_idx = self.robot.joint_names.index("Revolute_left_pitch")
         self._right_pitch_act_idx = self.robot.joint_names.index("Revolute_right_pitch")
+        self._left_roll_act_idx = self.robot.joint_names.index("Revolute_left_roll")
+        self._right_roll_act_idx = self.robot.joint_names.index("Revolute_right_roll")
         self._right_knee_idx = right_knee_idx
         self._left_knee_stance_rad = left_knee_stance
         self._left_knee_swing_extreme_rad = _swing_extreme(clip_values[:, left_knee_idx], left_knee_stance)
@@ -5043,10 +5080,17 @@ class QminiLegEnv(DirectRLEnv):
             return torch.asin((up_w * across).sum(-1).clamp(-1.0, 1.0))
         foot_roll_left = _foot_roll(self._left_foot_body_idx, self._foot_up_local[0], left_heel_pos_w, left_toe_pos_w)
         foot_roll_right = _foot_roll(self._right_foot_body_idx, self._foot_up_local[1], right_heel_pos_w, right_toe_pos_w)
+        # tilt error: against flat, or against the reference's own tilt (-hip roll), see
+        # cfg.stance_foot_roll_relative_to_reference
+        if self.cfg.stance_foot_roll_relative_to_reference:
+            foot_roll_err_left = foot_roll_left + reference[:, self._left_roll_act_idx]
+            foot_roll_err_right = foot_roll_right + reference[:, self._right_roll_act_idx]
+        else:
+            foot_roll_err_left, foot_roll_err_right = foot_roll_left, foot_roll_right
         roll_margin = math.radians(self.cfg.stance_foot_roll_margin_deg)
         stance_foot_roll_penalty = self.cfg.stance_foot_roll_penalty_weight * (
-            ref_stance_left.float() * torch.clamp(foot_roll_left.abs() - roll_margin, min=0.0)
-            + ref_stance_right.float() * torch.clamp(foot_roll_right.abs() - roll_margin, min=0.0)
+            ref_stance_left.float() * torch.clamp(foot_roll_err_left.abs() - roll_margin, min=0.0)
+            + ref_stance_right.float() * torch.clamp(foot_roll_err_right.abs() - roll_margin, min=0.0)
         )
 
         # planted foot lifting (cfg.stance_foot_lift_penalty_weight)
@@ -5224,6 +5268,8 @@ class QminiLegEnv(DirectRLEnv):
             "tracking/stance_foot_roll_penalty": stance_foot_roll_penalty.mean(),
             "motion/stance_foot_roll_left_deg": torch.rad2deg((foot_roll_left.abs() * ref_stance_left).sum() / ref_stance_left.sum().clamp_min(1)),
             "motion/stance_foot_roll_right_deg": torch.rad2deg((foot_roll_right.abs() * ref_stance_right).sum() / ref_stance_right.sum().clamp_min(1)),
+            "motion/stance_foot_roll_err_left_deg": torch.rad2deg((foot_roll_err_left.abs() * ref_stance_left).sum() / ref_stance_left.sum().clamp_min(1)),
+            "motion/stance_foot_roll_err_right_deg": torch.rad2deg((foot_roll_err_right.abs() * ref_stance_right).sum() / ref_stance_right.sum().clamp_min(1)),
             "tracking/stance_foot_lift_penalty": stance_foot_lift_penalty.mean(),
             # cm above the margin, averaged over the steps the reference has that foot planted
             "motion/stance_foot_lift_left_cm": 100 * stance_lift_left.sum() / ref_stance_left.sum().clamp_min(1),

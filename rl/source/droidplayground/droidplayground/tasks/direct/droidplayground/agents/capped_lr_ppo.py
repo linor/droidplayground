@@ -27,10 +27,24 @@ MAX_LEARNING_RATE = 1.0e-3
 
 
 class CappedLrPPO(PPO):
+    max_learning_rate = MAX_LEARNING_RATE
+
     @property
     def learning_rate(self) -> float:
         return self._learning_rate
 
     @learning_rate.setter
     def learning_rate(self, value: float) -> None:
-        self._learning_rate = min(float(value), MAX_LEARNING_RATE)
+        self._learning_rate = min(float(value), self.max_learning_rate)
+
+
+# Lower ceiling, 3e-4 (2026-12-09, used from walking stage 18). Run
+# 2026-12-08_17-25-12 (stage 17, resumed on a converged policy, noise std
+# ~0.14) had its rate bouncing 1e-5 <-> the 1e-3 cap every few iterations;
+# after a stretch of cap-rate updates the noise std crept 0.146 -> 0.21 and
+# then ran away at ~573.5k (noise 0.5, value loss ~90k, episode length 494 ->
+# 32). It recovered on its own (~10k iterations later episode length 490,
+# few falls) but at a higher noise (0.21) and far lower reward (~370 vs
+# ~3070). The healthy stretches never needed more than ~4e-4.
+class CappedLrPPO3e4(CappedLrPPO):
+    max_learning_rate = 3.0e-4
