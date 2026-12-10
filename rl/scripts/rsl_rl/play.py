@@ -252,6 +252,18 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # close the simulator
     env.close()
 
+    # RecordVideo names the file after the env step it started on (always 0
+    # here); name it after the checkpoint's training iteration instead
+    # (model_612899.pt -> rl-video-step-612899.mp4), like the training videos.
+    if args_cli.video:
+        import re
+        m = re.search(r"model_(\d+)\.pt$", os.path.basename(resume_path))
+        src = os.path.join(log_dir, "videos", "play", "rl-video-step-0.mp4")
+        if m and os.path.exists(src):
+            dst = os.path.join(log_dir, "videos", "play", f"rl-video-step-{m.group(1)}.mp4")
+            os.replace(src, dst)
+            print(f"[INFO] Video saved as: {dst}")
+
 
 if __name__ == "__main__":
     # run the main function
