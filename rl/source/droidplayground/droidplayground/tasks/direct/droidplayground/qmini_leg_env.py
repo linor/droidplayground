@@ -3767,6 +3767,29 @@ class QminiWalkStage19EnvCfg(QminiWalkStage18EnvCfg):
     max_target_step_deg: float | None = 15.0
 
 
+@configclass
+class QminiWalkStage20EnvCfg(QminiWalkStage18EnvCfg):
+    """Stage 20 (2026-12-11): smooth push-off. Stage 18 on the robot is the
+    best walk so far, but each lift-off still jolts: one policy step before
+    a foot lifts (phase 0.95 / 0.45) the policy kicks that leg's knee and
+    ankle residual by ~5 deg in a single step (elsewhere ~1 deg/step, the
+    reference <= 2), and one step later the body roll rate peaks at 46-51
+    deg/s rms (rest of the cycle 7-25). The sim policy kicks the same way
+    (knee 4-6 deg/step at 0.95-0.0 / 0.45-0.5), so it is learned, not a
+    sim/real gap; on the robot it just jolts harder. A 15 deg rate limit
+    (stage-19 idea) changed nothing measurable on the robot except a bit
+    more bounce, so the limit stays at 10.
+    step_limit_penalty (10 * residual change beyond the threshold, per
+    joint) starts at 4 deg, so the ~5 deg kick cost ~0.09 per step. At 2 deg
+    it targets the kick: elsewhere residual changes rarely exceed 2 deg per
+    step (robot p95: yaw 1.1, roll 2.0, pitch 1.9). It charges the RATE, so
+    the same push-off spread over 3-4 steps costs (almost) nothing -- unlike
+    the earlier blanket action-rate / damping attempts that suppressed the
+    swing itself. Watch foot_swing_reward and the swing ratios. Resume on
+    stage-18 model_612899."""
+    step_limit_threshold_deg: float = 2.0
+
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
