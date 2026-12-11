@@ -3752,6 +3752,21 @@ class QminiWalkStage18EnvCfg(QminiWalkStage17EnvCfg):
     stance_foot_roll_relative_to_reference: bool = True
 
 
+@configclass
+class QminiWalkStage19EnvCfg(QminiWalkStage18EnvCfg):
+    """Stage 19 (2026-12-11): joint target rate limit 10 -> 15 deg per policy
+    step (robot_deploy.py --max-target-step-deg 15 to match). Stage 18 on the
+    robot (control_loop_20261211_104213, bundle 08ed27b) is the best walk so
+    far (roll rms 1.7 deg, turns both ways, no double step), but the feet lift
+    only ~2.9 cm (stage 16: 5.2) and the knee hits the 10 deg limit at almost
+    every push-off (373 clamps in 195 s, the policy asks ~12 deg): every real
+    lift-off is trimmed. The 10 deg limit was a safety margin against the
+    early high-speed moves that timed out motors on the power supply; the
+    user agreed to raise it (2026-12-08/11). Only this changes; resume on
+    stage-18 model_612899."""
+    max_target_step_deg: float | None = 15.0
+
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
