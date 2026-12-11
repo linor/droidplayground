@@ -3790,6 +3790,25 @@ class QminiWalkStage20EnvCfg(QminiWalkStage18EnvCfg):
     step_limit_threshold_deg: float = 2.0
 
 
+@configclass
+class QminiWalkStage21EnvCfg(QminiWalkStage20EnvCfg):
+    """Stage 21 (2026-12-11): stage 20 with the step-limit penalty weighted x4
+    on knee and ankle (pitch already x5). After ~8k iterations of stage 20
+    (run 2026-12-11_11-37-47) the penalty plateaued within ~700 iterations,
+    mostly by lowering the exploration noise (0.147 -> 0.115) and smoothing
+    the hips; the deterministic policy still kicks the lifting leg's knee and
+    ankle by 5-7 deg per step just before lift-off (sim, model_621500). The
+    pitch joint, at weight 5, only kicks 1.6-2 deg -- so at weight 1 the
+    knee/ankle kick is still worth its cost. Resume on the stage-20 run."""
+    step_limit_joint_weight: dict = {
+        "yaw": 1.0,
+        "roll": 1.0,
+        "pitch": 5.0,
+        "knee": 4.0,
+        "ankle": 4.0,
+    }
+
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
