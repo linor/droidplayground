@@ -3834,6 +3834,20 @@ class QminiWalkStage22EnvCfg(QminiWalkStage21EnvCfg):
         "ankle": 2.0,
     }
 
+
+@configclass
+class QminiWalkStage23EnvCfg(QminiWalkStage22EnvCfg):
+    """Stage 23 (2026-12-13): stage 22 with the body-pitch margin lowered
+    3 -> 1.5 deg. The stepping-in-place body lean has grown each stage since
+    stage 20 (sim, zero cmd: stage 18 0.6, 20 2.0, 21 2.5, 22 3.4 deg back),
+    together with a symmetric hip-pitch residual (~-2 deg both legs); under a
+    3 deg margin it was free. On hardware the stage-22 bundle (model_637000,
+    control_loop_20261212_214841) leaned back +3.6 deg stepping in place
+    (stage 18 +0.1), walking backwards stalled and turning right was weak
+    (-6.9 deg/s for -0.29, stage 18 -16) -- the sim reproduces only the lean.
+    Resume on the stage-22 run from model_637000 (hardware-tested)."""
+    body_pitch_margin_deg: float = 1.5
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 

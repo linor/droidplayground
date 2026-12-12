@@ -217,6 +217,17 @@ gym.register(
     },
 )
 
+# Walking stage 23: stage 22 with the body-pitch margin 3 -> 1.5 deg.
+gym.register(
+    id="DroidPlayground-QMini-Walk-Stage23",
+    entry_point=f"{__name__}.qmini_leg_env:QminiLegEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.qmini_leg_env:QminiWalkStage23EnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_qmini_leg_ppo_cfg:QMiniWalkStage18PPORunnerCfg",
+    },
+)
+
 # Walking stage 8: stage 7 with foot heights from the ground (no stance capture).
 gym.register(
     id="DroidPlayground-QMini-Walk-Stage8",
