@@ -3809,6 +3809,31 @@ class QminiWalkStage21EnvCfg(QminiWalkStage20EnvCfg):
     }
 
 
+
+@configclass
+class QminiWalkStage22EnvCfg(QminiWalkStage21EnvCfg):
+    """Stage 22 (2026-12-12): stage 21 with the knee/ankle step-limit weight
+    halved, 4 -> 2. On hardware both stage-21 bundles (model_643000,
+    control_loop_20261212_120232; model_625000, control_loop_20261212_122125)
+    were smooth (residual jump p95 2.5-3.4 deg/step vs stage 18 7.7, roll-rate
+    rms 22 vs 28 deg/s, no lift-off spikes) but the LEFT foot barely lifted
+    stepping in place: 1.1 cm vs right 3.2-3.7 (stage 18 3.0/2.7). The body
+    sat ~1.5 deg further left and did not shift right before the left
+    lift-off; the left-knee command at lift-off peaked at 11-14 deg (stage 18
+    20.4), right swing unchanged. Sim does not reproduce it: lift is
+    symmetric (4.4/4.2), and +-2 cm lateral COM or +-3 deg IMU roll offset move
+    it by <= ~1 cm, the same for stage 18 and 21. The stage-18 kick apparently
+    did real work on the hardware's left lift-off; weight 2 is a middle
+    ground. Resume on the stage-21 run from model_625000 (even residual
+    offsets between the legs; 643000 had uneven ones)."""
+    step_limit_joint_weight: dict = {
+        "yaw": 1.0,
+        "roll": 1.0,
+        "pitch": 5.0,
+        "knee": 2.0,
+        "ankle": 2.0,
+    }
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
