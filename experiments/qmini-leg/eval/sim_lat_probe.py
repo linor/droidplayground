@@ -8,7 +8,7 @@ parser = argparse.ArgumentParser(); parser.add_argument("--policy", required=Tru
 parser.add_argument("--cmd", default="0,0,0"); parser.add_argument("--friction", type=float, default=0.3); parser.add_argument("--envs", type=int, default=32)
 parser.add_argument("--k", type=float, default=None, help="foot contact stiffness N/m, 0 = rigid"); parser.add_argument("--zeta", type=float, default=None)
 parser.add_argument("--kp", type=float, default=1.0); parser.add_argument("--kd", type=float, default=1.0); parser.add_argument("--delay", default=None, help="lo,hi steps")
-parser.add_argument("--friction-joint", default=None, help="yaw=0.45,roll=..,... PhysX joint friction (cfg.joint_friction)"); parser.add_argument("--viscous-joint", default=None); parser.add_argument("--tag", default=""); parser.add_argument("--kp-joint", default=None, help="yaw=0.5,roll=0.6,... per joint-type stiffness scale")
+parser.add_argument("--friction-joint", default=None, help="yaw=0.45,roll=..,... PhysX joint friction (cfg.joint_friction)"); parser.add_argument("--viscous-joint", default=None); parser.add_argument("--tag", default=""); parser.add_argument("--imu-bias", default=None, help="x,y,z deg axis-angle IMU mount rotation (base frame; y = roll reading, x = pitch reading)"); parser.add_argument("--com-shift", default=None, help="x,y,z cm: shift the base-link centre of mass (base frame)"); parser.add_argument("--kp-joint", default=None, help="yaw=0.5,roll=0.6,... per joint-type stiffness scale")
 from isaaclab.app import AppLauncher
 AppLauncher.add_app_launcher_args(parser)
 args, hydra = parser.parse_known_args(); sys.argv = [sys.argv[0]] + hydra
@@ -38,13 +38,21 @@ def run(env_cfg, agent_cfg):
             for c, jn in enumerate(act.joint_names):
                 for suf, f in sc.items():
                     if jn.endswith(suf): u._default_actuator_gains[name]["stiffness"][:, c] *= f
+    if args.com_shift:
+        coms = r.root_physx_view.get_coms().clone(); sh = torch.tensor([float(v) / 100 for v in args.com_shift.split(",")])
+        coms[:, 0, :3] += sh; r.root_physx_view.set_coms(coms, torch.arange(u.num_envs))
+        print(f"[LAT] base COM shifted by {args.com_shift} cm (body {r.body_names[0]})", flush=True)
     pol = torch.jit.load(args.policy, map_location=u.device).eval()
     tgt = torch.tensor([float(v) for v in args.cmd.split(",")], device=u.device).expand(u.num_envs, 3)
     feet = [r.body_names.index(u.cfg.left_foot_body_name), r.body_names.index(u.cfg.right_foot_body_name)]
     def low(bi, a, b):
         p, q = r.data.body_pos_w[:, bi, :], r.data.body_quat_w[:, bi, :]
         return torch.minimum((p + quat_apply(q, a))[:, 2], (p + quat_apply(q, b))[:, 2])
-    obs, _ = env.reset(); rec = []; TE = []; GT = []; GA = []; fell = torch.zeros(u.num_envs, dtype=torch.bool, device=u.device)
+    obs, _ = env.reset()
+    if args.imu_bias:
+        u._imu_mount_bias_axis_angle_rad[:] = torch.deg2rad(torch.tensor([float(v) for v in args.imu_bias.split(",")], device=u.device))
+        print(f"[LAT] IMU mount bias {args.imu_bias} deg (axis-angle, base frame)", flush=True)
+    rec = []; TE = []; GT = []; GA = []; fell = torch.zeros(u.num_envs, dtype=torch.bool, device=u.device)
     with torch.inference_mode():
         for k in range(int(20.0 / u.step_dt)):
             u._cmd_target[:] = tgt; u._cmd_steps_left[:] = 10_000
