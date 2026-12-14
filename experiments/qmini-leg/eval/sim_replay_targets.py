@@ -188,7 +188,10 @@ def run(env_cfg, agent_cfg):
                         float(100 * (low_z(0) - low_z(1))[0]), float(100 * (low_z(0) - z0)[0]), float(100 * (low_z(1) - z0)[0]),
                         abs(d.get("obs_command_vx", 0)) + abs(d.get("obs_command_vy", 0)) + abs(d.get("obs_command_wz", 0))]
                        + [math.degrees(float(r.data.joint_pos[0, c] - tgt[0, c])) for c in col]
-                       + [d[f"_act_next_{j}"] - d[f"target_deg_{j}"] for j in HW] + slip_row())
+                       + [d[f"_act_next_{j}"] - d[f"target_deg_{j}"] for j in HW] + slip_row()
+                       + [math.degrees(d.get("obs_imu_ang_vel_z", 0.0)), math.degrees(float(r.data.root_ang_vel_b[0, 2])),
+                          d.get("obs_command_vx", 0.0), d.get("obs_command_vy", 0.0), d.get("obs_command_wz", 0.0),
+                          -float(r.data.root_lin_vel_b[0, 1]), float(r.data.root_lin_vel_b[0, 0])])
     a = np.array(rec)
     print(f"[REPLAY] {os.path.basename(args.csv or args.library)} t {args.t0}..{min(args.t1, rows[-1]['t_wall']):.1f} rows {len(rows)} friction {args.friction} k {args.k} zeta {args.zeta}"
           f" | sim fell at {fell_at}", flush=True)
@@ -200,6 +203,15 @@ def run(env_cfg, agent_cfg):
         print(f"[LIBSUM] {os.path.basename(args.library)} cmd {args.cmd} | sim fell at {fell_at} | roll rms {np.sqrt((a[:, 3] ** 2).mean()):.1f} "
               f"phase-profile {prof.min():+.1f}..{prof.max():+.1f} | pitch rms {np.sqrt(((a[:, 4] - a[:, 4].mean()) ** 2).mean()):.1f} "
               f"| lift L {lz.max():.1f} R {rz.max():.1f} cm | rope torque rms {tqr:.2f} N m", flush=True)
+    # per command class: body yaw rate hw (IMU) vs sim, and the sim's own body velocity (base frame:
+    # forward = -y, left = +x). The hardware has no velocity estimate; same leg motion, different floor/feet
+    # -> different yaw rate = a turning sim-real gap.
+    if not args.library:
+        cx, cy, cw = a[:, 35], a[:, 36], a[:, 37]
+        for nm, m in (("zero", (np.abs(cx) + np.abs(cy) + np.abs(cw)) < 1e-3), ("fwd", cx > 0.1), ("back", cx < -0.1),
+                      ("turnL", cw > 0.2), ("turnR", cw < -0.2), ("strafeL", cy > 0.05), ("strafeR", cy < -0.05)):
+            if m.sum() < 50: continue
+            print(f"[YAW] {nm:7s} {m.sum() * 0.02:5.1f}s cmd vx {cx[m].mean():+.3f} vy {cy[m].mean():+.3f} wz {cw[m].mean():+.2f} | yaw rate hw {a[m, 33].mean():+6.1f} sim {a[m, 34].mean():+6.1f} deg/s | sim vel fwd {a[m, 38].mean():+.3f} left {a[m, 39].mean():+.3f} m/s", flush=True)
     for name, sel in (("all", a), ("zero", z)):
         if len(sel) < 50: continue
         b = np.minimum((sel[:, 0] * 20).astype(int), 19)
