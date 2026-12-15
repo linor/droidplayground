@@ -33,6 +33,10 @@ parser.add_argument("--joint-friction", default="", help="override joint (Coulom
 parser.add_argument("--joint-viscous", default="", help="override joint viscous friction per type, e.g. roll=4")
 parser.add_argument("--add-mass", type=float, default=0.0, help="kg added to the base as a point mass at --add-at")
 parser.add_argument("--add-at", default="0,0,0", help="where (m, base frame, relative to the base CoM; +x left, +y rear, +z up)")
+parser.add_argument("--torsional", type=float, default=None, help="foot torsional patch radius (m), cfg.foot_torsional_patch_radius")
+parser.add_argument("--yaw-friction", type=float, default=None, help="planted-foot yaw friction torque N m, cfg.foot_yaw_friction_nm")
+parser.add_argument("--yaw-scale", type=float, default=1.0, help="scale both hip-yaw targets about their window mean (test: real yaw motion less effective, e.g. structural twist after the encoder)")
+parser.add_argument("--inertia-scale", type=float, default=1.0, help="scale every body's rotational inertia (mass and CoM unchanged)")
 parser.add_argument("--slip", action="store_true", help="also print per-phase sideways sliding of each foot while it is down")
 parser.add_argument("--joint-err", action="store_true", help="also print per-phase |actual-target| per joint, hw vs sim")
 from isaaclab.app import AppLauncher
@@ -114,15 +118,31 @@ def run(env_cfg, agent_cfg):
         for side, sg in (("left", -1.0), ("right", +1.0)):
             for pt in ("heel", "toe"):
                 x, y, zz = getattr(env_cfg, f"{side}_{pt}_local_m"); setattr(env_cfg, f"{side}_{pt}_local_m", (x + sg * d, y, zz))
-    if args.k is not None: env_cfg.foot_contact_stiffness = args.k
+    if args.k is not None: env_cfg.foot_contact_stiffness = None if args.k == 0 else args.k   # 0 = rigid contact
+    if args.torsional is not None: env_cfg.foot_torsional_patch_radius = args.torsional
+    if args.yaw_friction is not None: env_cfg.foot_yaw_friction_nm = args.yaw_friction
     if args.zeta is not None: env_cfg.foot_contact_damping_ratio = args.zeta
     env = gym.make(args.task, cfg=env_cfg); u = env.unwrapped; r = u.robot
+    if args.torsional is not None:
+        from pxr import PhysxSchema
+        import omni.usd
+        st = omni.usd.get_context().get_stage(); found = []
+        for name in (u.cfg.left_foot_body_name, u.cfg.right_foot_body_name):
+            for prim in st.GetPrimAtPath(f"/World/envs/env_1/Robot/{name}").GetAllChildren() if st.GetPrimAtPath(f"/World/envs/env_1/Robot/{name}") else []:
+                for q in [prim] + list(prim.GetAllChildren()):
+                    if q.HasAPI(PhysxSchema.PhysxCollisionAPI):
+                        found.append((str(q.GetPath()).split("/")[-1], PhysxSchema.PhysxCollisionAPI(q).GetTorsionalPatchRadiusAttr().Get()))
+        print(f"[TORS] torsional patch radius on env_1 foot colliders: {found[:4]}", flush=True)
     sim_names = list(r.joint_names)
     col = []
     for j in HW:
         side, rest = j.split("_", 1); short = rest.replace("hip_", "")
         col.append([i for i, n in enumerate(sim_names) if n.endswith(f"{side}_{short}")][0])
     T = torch.tensor([[math.radians(d[f"target_deg_{j}"]) for j in HW] for d in rows], device=u.device)
+    if args.yaw_scale != 1.0:
+        for i in (0, 1):   # HW[0], HW[1] = left/right hip yaw
+            m_ = T[:, i].mean(); T[:, i] = m_ + args.yaw_scale * (T[:, i] - m_)
+        print(f"[YAWSCALE] hip yaw targets scaled x{args.yaw_scale} about the window mean", flush=True)
     tgt = r.data.default_joint_pos.clone()
     orig_apply = u._apply_action
     pitch_ref = [0.0]; prev_pitch = [None]; rope_tq = []
@@ -143,6 +163,10 @@ def run(env_cfg, agent_cfg):
         h = p + quat_apply(q, getattr(u, f"_{side}_heel_local_offset")); t = p + quat_apply(q, getattr(u, f"_{side}_toe_local_offset"))
         return torch.minimum(h[:, 2], t[:, 2])
     obs, _ = env.reset()   # (the env's mass randomization writes masses on reset, so add mass after it)
+    if args.inertia_scale != 1.0:
+        view = r.root_physx_view; Iv = view.get_inertias().clone() * args.inertia_scale
+        view.set_inertias(Iv, torch.arange(u.num_envs))
+        print(f"[INERTIA] all body inertias x{args.inertia_scale}", flush=True)
     if args.add_mass > 0:        # point mass on the base: new mass, CoM and (parallel-axis) inertia about the new CoM
         view = r.root_physx_view; ids = torch.arange(u.num_envs); base = 0
         m = view.get_masses().clone(); c = view.get_coms().clone(); Iv = view.get_inertias().clone()
@@ -193,7 +217,7 @@ def run(env_cfg, agent_cfg):
                           d.get("obs_command_vx", 0.0), d.get("obs_command_vy", 0.0), d.get("obs_command_wz", 0.0),
                           -float(r.data.root_lin_vel_b[0, 1]), float(r.data.root_lin_vel_b[0, 0])])
     a = np.array(rec)
-    print(f"[REPLAY] {os.path.basename(args.csv or args.library)} t {args.t0}..{min(args.t1, rows[-1]['t_wall']):.1f} rows {len(rows)} friction {args.friction} k {args.k} zeta {args.zeta}"
+    print(f"[REPLAY] {os.path.basename(args.csv or args.library)} t {args.t0}..{min(args.t1, rows[-1]['t_wall']):.1f} rows {len(rows)} friction {args.friction} k {args.k} zeta {args.zeta} torsional {args.torsional} yaw-friction {args.yaw_friction}"
           f" | sim fell at {fell_at}", flush=True)
     z = a[a[:, 8] < 1e-3]; print(f"[REPLAY] zero-command rows {len(z)}", flush=True)
     if args.library:

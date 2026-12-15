@@ -583,6 +583,28 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # materials); None = rigid contact.
     foot_contact_stiffness: float | None = 4000.0
     foot_contact_damping_ratio: float = 0.5
+    # PhysX TORSIONAL friction on the feet (2026-12-15): radius (m) of the
+    # contact patch used for rotational friction about the contact normal
+    # (PhysxCollisionAPI torsionalPatchRadius / minTorsionalPatchRadius).
+    # PhysX's default 0 = no torsional friction, so a planted foot resists
+    # turning only through its separate contact points. Replaying the
+    # stage-23 hardware targets (control_loop_20261214_202923) the sim turned
+    # right ~2x faster than the robot from the same leg motion. Set on the
+    # foot collision prims of env_0 before cloning. None = PhysX default.
+    foot_torsional_patch_radius: float | None = None
+    # ...which turned out to change nothing at all here (replay of the
+    # stage-23 log at 0.01/0.02/0.04 m gave identical numbers to 4 digits).
+    # So: an explicit ROTATIONAL FRICTION torque on each planted foot
+    # (2026-12-15). Every physics substep, a foot whose lowest heel/toe
+    # point is within foot_yaw_contact_height_m of the ground gets a world-z
+    # torque -foot_yaw_friction_nm * clamp(yaw_rate / slip_radps, -1, 1):
+    # Coulomb-like, saturating at foot_yaw_friction_nm once the foot spins
+    # faster than slip_radps. Written together with the startup-support
+    # force (one set_external_force_and_torque call, world frame), because
+    # each call replaces the wrench-active flag. None = off.
+    foot_yaw_friction_nm: float | None = None
+    foot_yaw_friction_slip_radps: float = 0.5
+    foot_yaw_contact_height_m: float = 0.003
     # Per joint-type scale on the nominal (qmini.py DEFAULT_GAINS) actuator
     # STIFFNESS, applied before gain_randomization_range (2026-10-22). The
     # real joints track worse than the sim at the same kp: zero-command
@@ -4469,6 +4491,11 @@ class QminiLegEnv(DirectRLEnv):
             sole_cfg.func("/World/Materials/foot_sole", sole_cfg)
             for name in (self.cfg.left_foot_body_name, self.cfg.right_foot_body_name):
                 sim_utils.bind_physics_material(f"/World/envs/env_0/Robot/{name}", "/World/Materials/foot_sole")
+        if self.cfg.foot_torsional_patch_radius is not None:
+            r_ = float(self.cfg.foot_torsional_patch_radius)
+            col_cfg = sim_utils.CollisionPropertiesCfg(torsional_patch_radius=r_, min_torsional_patch_radius=r_)
+            for name in (self.cfg.left_foot_body_name, self.cfg.right_foot_body_name):
+                sim_utils.schemas.modify_collision_properties(f"/World/envs/env_0/Robot/{name}", col_cfg)
         # clone and replicate
         self.scene.clone_environments(copy_from_source=False)
         # we need to explicitly filter collisions for CPU simulation
@@ -4599,6 +4626,7 @@ class QminiLegEnv(DirectRLEnv):
         support_forces = torch.zeros(self.num_envs, 1, 3, device=self.device)
         support_forces[:, 0, 2] = support_newtons
         support_torques = torch.zeros(self.num_envs, 1, 3, device=self.device)
+        self._support_forces = support_forces
         self.robot.set_external_force_and_torque(
             support_forces, support_torques, body_ids=[self._base_body_idx], is_global=True,
         )
@@ -4782,6 +4810,34 @@ class QminiLegEnv(DirectRLEnv):
         self.robot.set_joint_position_target(
             position_targets,
             joint_ids=joint_ids,
+        )
+        if self.cfg.foot_yaw_friction_nm is not None:
+            self._apply_foot_yaw_friction()
+
+    def _foot_low_z(self, bi: int, heel: torch.Tensor, toe: torch.Tensor) -> torch.Tensor:
+        p, q = self.robot.data.body_pos_w[:, bi, :], self.robot.data.body_quat_w[:, bi, :]
+        return torch.minimum((p + quat_apply(q, heel))[:, 2], (p + quat_apply(q, toe))[:, 2])
+
+    def _apply_foot_yaw_friction(self) -> None:
+        """See cfg.foot_yaw_friction_nm. Called every physics substep."""
+        n = self.num_envs
+        ground_z = self.scene.env_origins[:, 2]
+        torques = torch.zeros(n, 3, 3, device=self.device)
+        for k, (bi, heel, toe) in enumerate((
+            (self._left_foot_body_idx, self._left_heel_local_offset, self._left_toe_local_offset),
+            (self._right_foot_body_idx, self._right_heel_local_offset, self._right_toe_local_offset),
+        )):
+            down = (self._foot_low_z(bi, heel, toe) - ground_z) < self.cfg.foot_yaw_contact_height_m
+            wz = self.robot.data.body_ang_vel_w[:, bi, 2]
+            tz = -self.cfg.foot_yaw_friction_nm * torch.clamp(wz / self.cfg.foot_yaw_friction_slip_radps, -1.0, 1.0)
+            torques[:, k + 1, 2] = torch.where(down, tz, torch.zeros_like(tz))
+        forces = torch.zeros(n, 3, 3, device=self.device)
+        support = getattr(self, "_support_forces", None)
+        if support is not None:
+            forces[:, 0, :] = support[:, 0, :]
+        self.robot.set_external_force_and_torque(
+            forces, torques,
+            body_ids=[self._base_body_idx, self._left_foot_body_idx, self._right_foot_body_idx], is_global=True,
         )
 
     def _get_rewards(self) -> torch.Tensor:
