@@ -1,0 +1,20 @@
+{
+  "_comment": "Floor probe (floor_probe_test.py on the robot, floor_probe_sim.py in Isaac, analyze_floor_probe.py compares). The robot stands on the floor at the walking rest pose (gait library, zero command, phase 0), rope slack as a safety net, no policy. See floor_probe_plan.py for the test kinds. Angles in degrees (deploy = sim convention), times in seconds.",
+  "control_dt": 0.02,
+  "library": null,
+  "_library_comment": "null = the training library gait_library_1x_v8.npz (the same as every walking bundle since stage 17).",
+  "settle_s": 1.0,
+  "return_s": 1.0,
+  "between_s": 1.0,
+  "tilt_abort_deg": 15.0,
+  "_tilt_comment": "Robot: if the IMU roll or pitch passes this (after the mount correction), the test stops, the targets ramp to the rest pose over 1 s and it asks before going on.",
+  "tests": [
+    {"name": "sway_steps", "kind": "sway_steps", "levels_deg": [3, 6], "ramp_s": 0.6, "hold_s": 1.5},
+    {"name": "sway_chirp", "kind": "sway_chirp", "amp_deg": 3.0, "f0_hz": 0.3, "f1_hz": 2.0, "seconds": 20.0, "taper_s": 1.0},
+    {"name": "yaw_counter", "kind": "yaw_counter", "levels_deg": [3, 6], "ramp_s": 1.0, "hold_s": 1.5},
+    {"name": "steps_inplace", "kind": "steps", "cmd": [0.0, 0.0, 0.0], "sway_scales": [0.5, 0.75, 1.0, 1.25], "pairs": 3, "pause_s": 1.0, "pose_move_s": 0.8},
+    {"name": "steps_turn_left", "kind": "steps", "cmd": [0.0, 0.0, 0.3], "sway_scales": [1.0], "pairs": 4, "pause_s": 1.0, "pose_move_s": 0.8},
+    {"name": "steps_turn_right", "kind": "steps", "cmd": [0.0, 0.0, -0.3], "sway_scales": [1.0], "pairs": 4, "pause_s": 1.0, "pose_move_s": 0.8},
+    {"name": "steps_back", "kind": "steps", "cmd": [-0.15, 0.0, 0.0], "sway_scales": [1.0], "pairs": 3, "pause_s": 1.0, "pose_move_s": 0.8}
+  ]
+}
