@@ -13,7 +13,8 @@ Per run (columns), per test:
                integrated over each ramp + hold): 1 = both feet grip, 0 = they
                slip and the pelvis stays put.
   steps        per test and sway scale, the median over steps: body roll
-               toward the stance leg (peak), swing-foot lift (FK, IMU up
+               peak in the direction the hip-roll sway leans it, the roll
+               rocking left in the pause after the step (rms), swing-foot lift (FK, IMU up
                vector -- the same method for robot and sim), body yaw per
                step (gyro integrated), body pitch (mean), and whether the
                robot fell (tilt > 30 deg).
@@ -67,6 +68,11 @@ class Run:
         self.pitch = np.degrees(np.arcsin(np.clip(grav[:, 1], -1, 1)))
         self.tilt = np.degrees(np.arcsin(np.clip(np.linalg.norm(grav[:, :2], axis=1), 0, 1)))
         self.yawrate = np.degrees(gyro[:, 2])
+        # gyro z bias (the robot's reads ~+0.74 deg/s standing still): the median over
+        # the still settle phases, removed before any yaw is integrated
+        still = lab == "settle"
+        self.gyro_bias_dps = float(np.median(self.yawrate[still])) if still.any() else 0.0
+        self.yawrate = self.yawrate - self.gyro_bias_dps
         self.J = {j: i for i, j in enumerate(FP.JOINTS)}
 
 
@@ -177,8 +183,12 @@ def metrics(run: Run, plan: dict, lib: FP.Library) -> dict:
                     ang = {j: run.actual[i, run.J[j]] for j in FP.JOINTS}
                     lift.append(foot_low(side, ang, up) - foot_low(other, ang, up))
                 roll = run.roll[ii] - run.roll[ii[0]]
-                sgn = 1.0 if side == "left" else -1.0                      # leaning onto the right foot = roll + ?
-                rec = {"lift_cm": 100 * max(lift), "roll_pk": float(roll[np.argmax(np.abs(roll))]),
+                # the lean the sway asks for: the sign of the hip-roll sway in this step
+                sway = run.target[ii][:, jr].mean(1) - run.target[ii[0]][jr].mean()
+                sgn = 1.0 if sway[np.argmax(np.abs(sway))] >= 0 else -1.0
+                # rocking left over in the pause after the step: roll rms about its mean
+                ring = float(np.std(run.roll[nxt])) if len(nxt) else np.nan
+                rec = {"lift_cm": 100 * max(lift), "roll_pk": float(sgn * np.max(sgn * roll)), "ring": ring,
                        "yaw_deg": float(np.sum(run.yawrate[np.concatenate([ii, nxt])]) * dt),
                        "pitch": float(run.pitch[ii].mean()), "fell": bool((run.tilt[ii] > 30).any())}
                 if run.true_lift is not None:
@@ -234,7 +244,8 @@ def main():
                     row(f"{tag} lift FK (cm)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "lift_cm", s, sd))
                     if any(r.true_lift is not None for r in runs):
                         row(f"{tag} lift sim true (cm)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "true_lift_cm", s, sd))
-                    row(f"{tag} roll peak (deg)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "roll_pk", s, sd))
+                    row(f"{tag} roll lean peak (deg)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "roll_pk", s, sd))
+                    row(f"{tag} roll rocking after (rms)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "ring", s, sd))
                     row(f"{tag} yaw per step (deg)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "yaw_deg", s, sd))
                     row(f"{tag} pitch mean (deg)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "pitch", s, sd))
 

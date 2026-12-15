@@ -20,6 +20,7 @@ height and yaw.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import math
 import os
@@ -40,6 +41,15 @@ parser.add_argument("--k", type=float, default=None, help="foot contact stiffnes
 parser.add_argument("--friction", type=float, default=1.0, help="floor friction (static = dynamic)")
 parser.add_argument("--yaw-friction", type=float, default=None, help="cfg.foot_yaw_friction_nm (planted-foot yaw torque, N m)")
 parser.add_argument("--kp-scale", default="", help="actuator stiffness scale per joint type, e.g. roll=0.8,yaw=0.6")
+parser.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE",
+                    help="override any env cfg field (Python literal), e.g. --set foot_contact_damping_ratio=0.1 "
+                         "--set \"joint_viscous_friction={'roll': 0.5}\" (a dict updates the cfg's dict)")
+parser.add_argument("--zero-offset", default="", metavar="JOINT=DEG,...",
+                    help="joint zero calibration error, true angle = encoder angle + DEG (floor_probe_plan joint "
+                         "names, e.g. left_ankle=-2.5,right_ankle=2.5): the targets are shifted by it and the "
+                         "recorded angles read as the encoder would")
+parser.add_argument("--imu-pitch-bias", type=float, default=0.0,
+                    help="deg added to the recorded body pitch (IMU mount error), as asin(gravity_y)")
 parser.add_argument("--settle-s", type=float, default=2.0, help="standing at the rest pose before the schedule")
 parser.add_argument("--out", default=None, help="default: logs/floor_probe_sim_<timestamp>.npz")
 from isaaclab.app import AppLauncher  # noqa: E402
@@ -82,6 +92,14 @@ def run(env_cfg, agent_cfg):
         env_cfg.foot_yaw_friction_nm = args.yaw_friction
     if args.kp_scale:
         env_cfg.actuator_stiffness_scale = {k: float(v) for k, v in (x.split("=") for x in args.kp_scale.split(","))}
+    for kv in args.set:
+        key, val = kv.split("=", 1)
+        val = ast.literal_eval(val)
+        old = getattr(env_cfg, key)                     # AttributeError = typo in the field name
+        if isinstance(val, dict) and isinstance(old, dict):
+            val = {**old, **val}
+        setattr(env_cfg, key, val)
+        print(f"[FP-SIM] cfg.{key} = {val!r} (was {old!r})", flush=True)
     env = gym.make(args.task, cfg=env_cfg)
     u = env.unwrapped
     r = u.robot
@@ -91,9 +109,17 @@ def run(env_cfg, agent_cfg):
     names = list(r.joint_names)
     col = [names.index(FP.sim_joint_name(j)) for j in FP.JOINTS]       # FP.JOINTS order -> sim joint index
     rest = FP.rest_pose(lib)
+    zoff = {k: float(v) for k, v in (x.split("=") for x in args.zero_offset.split(",") if x.strip())}
+    assert set(zoff) <= set(FP.JOINTS), f"unknown joints in --zero-offset: {set(zoff) - set(FP.JOINTS)}"
+    off = torch.zeros(len(names), device=dev)                    # true - encoder (rad), per sim joint
+    for j, c in zip(FP.JOINTS, col):
+        off[c] = math.radians(zoff.get(j, 0.0))
     q_rest = r.data.default_joint_pos.clone()
     for j, c in zip(FP.JOINTS, col):
         q_rest[:, c] = math.radians(rest[j])
+    q_rest = q_rest + off                                        # the TRUE rest pose (encoder reads rest)
+    cb = math.cos(math.radians(args.imu_pitch_bias))
+    sb = math.sin(math.radians(args.imu_pitch_bias))
 
     root = r.data.default_root_state.clone()
     root[:, :3] += u.scene.env_origins
@@ -146,14 +172,15 @@ def run(env_cfg, agent_cfg):
             settle()
             hist = [q_rest.clone() for _ in range(max(DELAYS) + 1)]
         tgt = q_rest.clone()
-        tgt[:, colt] = tgt_all[k]
+        tgt[:, colt] = tgt_all[k] + off[colt]
         hist = [tgt] + hist[:-1]
         applied = torch.stack(hist)[delay, rows]
-        rec["target"][k] = torch.rad2deg(tgt[:, colt])
-        rec["actual"][k] = torch.rad2deg(r.data.joint_pos[:, colt])
+        rec["target"][k] = torch.rad2deg(tgt[:, colt] - off[colt])
+        rec["actual"][k] = torch.rad2deg(r.data.joint_pos[:, colt] - off[colt])
         rec["vel"][k] = torch.rad2deg(r.data.joint_vel[:, colt])
         rec["tau"][k] = r.data.applied_torque[:, colt]
-        rec["gravity_b"][k] = r.data.projected_gravity_b
+        g = r.data.projected_gravity_b                           # rotated about body x: pitch + bias
+        rec["gravity_b"][k] = torch.stack([g[:, 0], cb * g[:, 1] - sb * g[:, 2], sb * g[:, 1] + cb * g[:, 2]], -1)
         rec["ang_vel_b"][k] = r.data.root_ang_vel_b
         rec["pos_w"][k] = r.data.root_pos_w - u.scene.env_origins
         rec["yaw"][k] = yaw_of(r.data.root_quat_w)
@@ -170,7 +197,8 @@ def run(env_cfg, agent_cfg):
     np.savez_compressed(
         out, plan=json.dumps(plan), tests=np.array(TESTS), task=args.task, delays=np.array(DELAYS),
         settings=json.dumps({"k": u.cfg.foot_contact_stiffness, "friction": args.friction,
-                             "yaw_friction": u.cfg.foot_yaw_friction_nm, "kp_scale": args.kp_scale,
+                             "yaw_friction": u.cfg.foot_yaw_friction_nm, "kp_scale": args.kp_scale, "set": args.set,
+                             "zero_offset": zoff, "imu_pitch_bias": args.imu_pitch_bias,
                              "physics_dt": pdt, "decimation": dec}),
         joints=np.array(FP.JOINTS), tick_test=np.array([t[0] for t in TICKS]), tick_label=np.array([t[1] for t in TICKS]),
         tick_seg=np.array([t[2] for t in TICKS]), tick_extra=np.array([np.nan if t[3] is None else t[3] for t in TICKS]),
