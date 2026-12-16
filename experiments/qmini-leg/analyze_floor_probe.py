@@ -86,15 +86,22 @@ def load_csv(path: str) -> Run:
                np.stack([f(f"obs_imu_ang_vel_{a}") for a in "xyz"], 1))
 
 
-def load_npz(path: str, delay: int) -> Run:
+def load_npz(path: str, delay: int, true_tilt: bool = False) -> Run:
     z = np.load(path, allow_pickle=True)
     delays = list(z["delays"])
     e = delays.index(delay) if delay in delays else 0
     s = json.loads(str(z["settings"]))
     lab = f"{Path(path).stem} (d{delays[e]})"
     fz = z["foot_z"][:, e]
+    # the tilt the robot's IMU would report (its complementary filter, floor_probe_sim --imu-filter),
+    # if recorded; --true-tilt for the sim's true body tilt
+    grav = z["gravity_b"][:, e]
+    if not true_tilt and "gravity_obs" in z and np.abs(z["gravity_obs"][:, e]).sum() > 0:
+        grav = z["gravity_obs"][:, e]
+    else:
+        lab += " true"
     return Run(lab, z["tick_test"], z["tick_label"], z["tick_seg"], z["tick_extra"], z["target"][:, e],
-               z["actual"][:, e], z["tau"][:, e], z["gravity_b"][:, e], z["ang_vel_b"][:, e],
+               z["actual"][:, e], z["tau"][:, e], grav, z["ang_vel_b"][:, e],
                true_lift=fz)
 
 
@@ -155,7 +162,7 @@ def metrics(run: Run, plan: dict, lib: FP.Library) -> dict:
                 band[fc] = (math.hypot(c[0], c[1]), math.degrees(math.atan2(c[1], c[0])))
             res["band"] = band
         elif kind == "yaw_counter":
-            gains = {}
+            gains, gains_act = {}, {}
             for sg in np.unique(run.seg[m & (run.lab == "hold")]):
                 ii_hold = np.flatnonzero(m & (run.seg == sg))
                 ii_ramp = np.flatnonzero(m & (run.seg == sg - 1))
@@ -165,7 +172,10 @@ def metrics(run: Run, plan: dict, lib: FP.Library) -> dict:
                     continue
                 yaw = float(np.sum(run.yawrate[ii]) * dt)
                 gains.setdefault(round(abs(cmd_change), 1), []).append(yaw / cmd_change)
+                act_change = run.actual[ii[-1]][jy].mean() - run.actual[ii[0] - 1][jy].mean()
+                gains_act.setdefault(round(abs(cmd_change), 1), []).append(yaw / act_change)
             res["yaw_per_deg"] = {k: float(np.mean(v)) for k, v in sorted(gains.items())}
+            res["yaw_per_deg_act"] = {k: float(np.mean(v)) for k, v in sorted(gains_act.items())}
         elif kind == "steps":
             per = {}
             segs = np.unique(run.seg[m & np.isin(run.lab, ["step_L", "step_R"])])
@@ -210,10 +220,11 @@ def main():
     ap.add_argument("runs", nargs="+", help="robot CSV and/or sim NPZ files")
     ap.add_argument("--delay", type=int, default=1, help="sim env (target delay in ticks)")
     ap.add_argument("--plan", default=None)
+    ap.add_argument("--true-tilt", action="store_true", help="sim runs: the true body tilt, not the IMU-filtered one")
     args = ap.parse_args()
     plan = FP.load_plan(args.plan)
     lib = FP.Library(plan.get("library") or FP.DEFAULT_LIBRARY)
-    runs = [load_npz(p, args.delay) if p.endswith(".npz") else load_csv(p) for p in args.runs]
+    runs = [load_npz(p, args.delay, args.true_tilt) if p.endswith(".npz") else load_csv(p) for p in args.runs]
     M = [metrics(r, plan, lib) for r in runs]
     W = 16
     head = lambda: print(f"{'':34s}" + "".join(f"{r.label[:W - 1]:>{W}s}" for r in runs))
@@ -237,6 +248,7 @@ def main():
         elif kind == "yaw_counter":
             for lvl in sorted({abs(v) for v in test["levels_deg"]}):
                 row(f"body yaw / hip yaw, step {lvl} deg", lambda x, l=lvl: (f"{x['yaw_per_deg'][float(l)]:+.2f}" if float(l) in x["yaw_per_deg"] else "-"))
+                row(f"  per deg of hip yaw REACHED, {lvl}", lambda x, l=lvl: (f"{x['yaw_per_deg_act'][float(l)]:+.2f}" if float(l) in x["yaw_per_deg_act"] else "-"))
         elif kind == "steps":
             for scale in test["sway_scales"]:
                 for side in FP.SIDES:

@@ -50,6 +50,9 @@ parser.add_argument("--zero-offset", default="", metavar="JOINT=DEG,...",
                          "recorded angles read as the encoder would")
 parser.add_argument("--imu-pitch-bias", type=float, default=0.0,
                     help="deg added to the recorded body pitch (IMU mount error), as asin(gravity_y)")
+parser.add_argument("--imu-filter", type=float, default=0.02,
+                    help="cfg.imu_filter_accel_weight: model the robot IMU's complementary filter in the recorded "
+                         "gravity_obs (0 = off, gravity_obs = true gravity); the obs noise and gyro bias are off")
 parser.add_argument("--settle-s", type=float, default=2.0, help="standing at the rest pose before the schedule")
 parser.add_argument("--out", default=None, help="default: logs/floor_probe_sim_<timestamp>.npz")
 from isaaclab.app import AppLauncher  # noqa: E402
@@ -86,6 +89,10 @@ def run(env_cfg, agent_cfg):
     env_cfg.joint_friction_randomization_range = (1.0, 1.0)
     env_cfg.imu_mount_bias_range_deg = 0.0
     env_cfg.startup_support_duration_range_s = (0.0, 0.0)
+    env_cfg.imu_gyro_noise_std_deg_s = 0.0
+    env_cfg.imu_gravity_noise_std_deg = 0.0
+    env_cfg.imu_gyro_bias_range_deg_s = 0.0
+    env_cfg.imu_filter_accel_weight = args.imu_filter if args.imu_filter > 0 else None
     if args.k is not None:
         env_cfg.foot_contact_stiffness = None if args.k == 0 else args.k
     if args.yaw_friction is not None:
@@ -158,7 +165,7 @@ def run(env_cfg, agent_cfg):
     T = len(TICKS)
     tgt_all = torch.tensor([[math.radians(t[4][j]) for j in FP.JOINTS] for t in TICKS], device=dev)   # (T, 10)
     rec = {k: torch.zeros(T, N, 10, device=dev) for k in ("target", "actual", "vel", "tau")}
-    rec.update({k: torch.zeros(T, N, 3, device=dev) for k in ("gravity_b", "ang_vel_b", "pos_w")})
+    rec.update({k: torch.zeros(T, N, 3, device=dev) for k in ("gravity_b", "gravity_obs", "ang_vel_b", "pos_w")})
     rec["yaw"] = torch.zeros(T, N, device=dev)
     rec["foot_z"] = torch.zeros(T, N, 2, device=dev)
     rec["foot_yaw"] = torch.zeros(T, N, 2, device=dev)
@@ -182,6 +189,9 @@ def run(env_cfg, agent_cfg):
         g = r.data.projected_gravity_b                           # rotated about body x: pitch + bias
         rec["gravity_b"][k] = torch.stack([g[:, 0], cb * g[:, 1] - sb * g[:, 2], sb * g[:, 1] + cb * g[:, 2]], -1)
         rec["ang_vel_b"][k] = r.data.root_ang_vel_b
+        # what the policy would observe (the IMU filter, if on), one read per tick
+        go = u._get_observations()["policy"][:, 20:23]
+        rec["gravity_obs"][k] = torch.stack([go[:, 0], cb * go[:, 1] - sb * go[:, 2], sb * go[:, 1] + cb * go[:, 2]], -1)
         rec["pos_w"][k] = r.data.root_pos_w - u.scene.env_origins
         rec["yaw"][k] = yaw_of(r.data.root_quat_w)
         for i, (bi, heel, toe) in enumerate(feet):
@@ -199,6 +209,7 @@ def run(env_cfg, agent_cfg):
         settings=json.dumps({"k": u.cfg.foot_contact_stiffness, "friction": args.friction,
                              "yaw_friction": u.cfg.foot_yaw_friction_nm, "kp_scale": args.kp_scale, "set": args.set,
                              "zero_offset": zoff, "imu_pitch_bias": args.imu_pitch_bias,
+                             "imu_filter": args.imu_filter,
                              "physics_dt": pdt, "decimation": dec}),
         joints=np.array(FP.JOINTS), tick_test=np.array([t[0] for t in TICKS]), tick_label=np.array([t[1] for t in TICKS]),
         tick_seg=np.array([t[2] for t in TICKS]), tick_extra=np.array([np.nan if t[3] is None else t[3] for t in TICKS]),

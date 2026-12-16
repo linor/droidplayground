@@ -24,6 +24,7 @@ Paths below are from `experiments/qmini-leg`. `I` = `.../IsaacLab/isaaclab.sh`,
 | `soft_stop_sim.py` | soft stop at each phase: falls during the ramp/hold -> pick `--soft-stop-phases` | `PER=24 ... --policy $P --task <task> --friction 0.3 --phases 0.30,0.35,0.80,0.85 --headless` (phase x 2.2 s = deploy seconds) |
 | `cmd_terms.py` | mean of every reward/log term at one command (`--friction`, default 0.3) | `TASK=<task> ... --policy $P --library $LIB --cmd=0.175,0,0 --out terms.json --headless` |
 | `sim_lat_probe.py` | lateral signature (roll rms, roll spectrum, weight shift at phase 0.10/0.60, per-cycle lift, asym, yaw, per-joint response gain); sim overrides `--k --zeta --kp --kd --kp-joint yaw=..,roll=.. --delay` for sim fitting | `... --policy $P --task <task> --tag name [--cmd=...] --headless` |
+| `sim_imu_walk.py` | walking with the robot IMU's complementary filter modelled: true vs filtered roll, accelerometer-only roll, lateral/forward specific force per command, vs a robot log's raw IMU columns (`--filter 0` = policy sees true gravity) | `TASK=<task> $I -p eval/sim_imu_walk.py --policy $P [--hw control_loop_X.csv] --headless` |
 
 Diagnostics used once or twice: `sim_phase_profile.py`, `sim_com_test.py` (base CoM
 shift), `strafe_probe.py`, `swing_debug.py`, `heel_toe_check.py`.

@@ -424,6 +424,21 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # Per-episode, sampled once per env at reset and held constant for the
     # whole episode (real gyro bias, not step noise) -- see _reset_idx.
     imu_gyro_bias_range_deg_s: float = 1.0
+    # The robot's gravity estimate is NOT the true tilt: imu_sensor.py runs a
+    # complementary filter, gravity_dir <- normalize((1-w) * gyro-propagated
+    # + w * accelerometer direction), w = ACCEL_CORRECTION_WEIGHT 0.02 per
+    # 20 ms read (~1 s time constant). Two consequences the perfect sim
+    # gravity lacks (floor probe 2026-12-15/16): (1) sideways body
+    # acceleration leaks into the reading -- the robot's body roll led its
+    # hip-roll sway by +5..+57 deg at 0.3..1.9 Hz, the same filter run on the
+    # sim's own motion gives +2..+51 (true sim tilt: -6..-21); (2) a gyro
+    # bias b becomes a constant tilt error of b x 1 s (robot: gyro x +1.07
+    # deg/s -> pitch reads 1.07 deg forward, the bulk of the "IMU mount"
+    # pitch offset measured on the floor). Set to the weight to model the
+    # filter in the OBSERVED gravity (the accelerometer = base_link's COM
+    # acceleration minus gravity, the gyro = the observed angular velocity
+    # incl. bias and noise); None = the true projected gravity (old).
+    imu_filter_accel_weight: float | None = None
 
     # Joint sensor realism: like the IMU block above, sim currently hands
     # the policy PERFECT self.robot.data.joint_pos/joint_vel every step --
@@ -614,6 +629,9 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # as they are: this models the real effective softness (printed parts,
     # friction, motor behaviour), it is not a gain change. None = off.
     actuator_stiffness_scale: dict | None = None
+    # Same for the actuator DAMPING (kd), per joint type by name suffix, e.g.
+    # {"roll": 0.3}; applied before gain_randomization_range. None = off.
+    actuator_damping_scale: dict | None = None
     # PhysX JOINT friction per joint type (2026-12-01): static = dynamic
     # coefficient (unitless: the resisting torque scales with the load the
     # joint transmits) and viscous (N m s/rad). Fitted to the stand test
@@ -3870,6 +3888,28 @@ class QminiWalkStage23EnvCfg(QminiWalkStage22EnvCfg):
     Resume on the stage-22 run from model_637000 (hardware-tested)."""
     body_pitch_margin_deg: float = 1.5
 
+
+@configclass
+class QminiWalkStage24EnvCfg(QminiWalkStage23EnvCfg):
+    """Stage 24 (2026-12-16): the policy observes gravity through the robot's
+    IMU filter. imu_sensor.py's complementary filter (accelerometer weight
+    0.02 per 20 ms read) was replayed from the raw chip data of the stage-23
+    walking log (control_loop_20261216_180950) to within 0.007 deg of the
+    logged observation, so the model is exact. While walking it is far from
+    the true tilt: sideways specific force ~4 m/s^2 rms (sim 3.9-4.4, robot
+    3.6-4.3), accelerometer-only roll ~23-28 deg rms, and the filtered roll
+    is ~30 % larger than the true roll in sim (zero command 4.1 vs 3.1 deg),
+    with up to +50 deg phase lead at 1-2 Hz (floor probe chirp: robot +5..+59,
+    filter on sim motion +3..+51, true sim -6..-21). A gyro bias b also
+    becomes a constant tilt error of b x 1 s; the robot's is x +1.07 /
+    y +0.32 / z +0.72 deg/s (stable over two days), so the bias range grows
+    1.0 -> 1.5 deg/s to cover it. The stage-23 policy with the filter in sim:
+    no falls, same gait. Dynamics unchanged (the floor-probe rocking and the
+    walking sway gap are not pinned down yet). Resume on stage-23
+    model_676999 (hardware-tested)."""
+    imu_filter_accel_weight: float | None = 0.02
+    imu_gyro_bias_range_deg_s: float = 1.5
+
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
 
@@ -4374,6 +4414,11 @@ class QminiLegEnv(DirectRLEnv):
         # radians) -- see cfg.imu_mount_bias_range_deg and
         # _apply_imu_mount_bias.
         self._imu_mount_bias_axis_angle_rad = torch.zeros(self.num_envs, 3, device=self.device)
+        # Complementary-filter gravity estimate (cfg.imu_filter_accel_weight),
+        # body frame, re-initialised on reset (self._imu_filt_reset).
+        self._imu_filt_grav = torch.zeros(self.num_envs, 3, device=self.device)
+        self._imu_filt_grav[:, 2] = -1.0
+        self._imu_filt_reset = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
 
         # --- base mass randomization state ---------------------------------
         # *** UNVERIFIED in this session (no Isaac Sim access) -- root_physx_view
@@ -4442,7 +4487,11 @@ class QminiLegEnv(DirectRLEnv):
                 for suffix, scale in (self.cfg.actuator_stiffness_scale or {}).items():
                     if joint_name.endswith(suffix):
                         self._default_actuator_gains[name]["stiffness"][:, col] *= scale
+                for suffix, scale in (self.cfg.actuator_damping_scale or {}).items():
+                    if joint_name.endswith(suffix):
+                        self._default_actuator_gains[name]["damping"][:, col] *= scale
             actuator.stiffness[:] = self._default_actuator_gains[name]["stiffness"]
+            actuator.damping[:] = self._default_actuator_gains[name]["damping"]
 
         # joint friction (cfg.joint_friction): per joint, by name suffix
         self._joint_friction_base = None
@@ -4672,6 +4721,9 @@ class QminiLegEnv(DirectRLEnv):
         gyro_noise = torch.randn_like(imu_ang_vel) * math.radians(self.cfg.imu_gyro_noise_std_deg_s)
         imu_ang_vel = imu_ang_vel + self._gyro_bias_rad + gyro_noise
 
+        if self.cfg.imu_filter_accel_weight is not None:
+            imu_gravity = self._imu_filter_step(imu_gravity, imu_ang_vel)
+
         imu_gravity = self._apply_imu_mount_bias(imu_gravity)
         gravity_noise = torch.randn_like(imu_gravity) * math.radians(self.cfg.imu_gravity_noise_std_deg)
         imu_gravity = imu_gravity + gravity_noise
@@ -4717,6 +4769,45 @@ class QminiLegEnv(DirectRLEnv):
         return {
             "policy": observations
         }
+
+    @staticmethod
+    def _rotate_aa(v: torch.Tensor, aa: torch.Tensor) -> torch.Tensor:
+        """Rotates v (N, 3) by the axis-angle vectors aa (N, 3) (Rodrigues)."""
+        angle = aa.norm(dim=-1, keepdim=True)
+        axis = aa / angle.clamp_min(1e-9)
+        cos_a, sin_a = torch.cos(angle), torch.sin(angle)
+        cross = torch.cross(axis, v, dim=-1)
+        dot = (axis * v).sum(dim=-1, keepdim=True)
+        return v * cos_a + cross * sin_a + axis * dot * (1 - cos_a)
+
+    def _imu_filter_step(self, true_gravity: torch.Tensor, gyro: torch.Tensor) -> torch.Tensor:
+        """One read of imu_sensor.py's complementary filter (see
+        cfg.imu_filter_accel_weight), per env; returns the new estimate.
+        gyro = the measured angular velocity (rad/s, body frame, with bias).
+        Called once per control step from _get_observations."""
+        w = float(self.cfg.imu_filter_accel_weight)
+        dt = self.step_dt
+        # accelerometer: specific force at base_link's COM, body frame; it
+        # reads +g up at rest, so the gravity direction is its negation
+        acc_b = quat_apply_inverse(self.robot.data.root_quat_w, self.robot.data.body_lin_acc_w[:, self._base_body_idx])
+        f_b = acc_b - 9.81 * true_gravity
+        accel_dir = -f_b / f_b.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        # world-fixed vector seen from a frame rotating at +omega turns at -omega
+        pred = self._rotate_aa(self._imu_filt_grav, -gyro * dt)
+        est = (1.0 - w) * pred + w * accel_dir
+        est = est / est.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        # after a reset: start where a filter that has been running still has
+        # settled -- the true gravity plus the gyro-bias offset (v - a = -tau
+        # omega x v, tau = dt / w); the accelerometer may still hold the
+        # pre-reset acceleration
+        r = self._imu_filt_reset
+        if r.any():
+            tau = dt / w
+            g0 = true_gravity[r] - tau * torch.cross(self._gyro_bias_rad[r], true_gravity[r], dim=-1)
+            est[r] = g0 / g0.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+            self._imu_filt_reset[r] = False
+        self._imu_filt_grav = est
+        return est
 
     def _apply_imu_mount_bias(self, gravity_dir: torch.Tensor) -> torch.Tensor:
         """Rotates `gravity_dir` (num_envs, 3) by each env's fixed
@@ -5682,6 +5773,7 @@ class QminiLegEnv(DirectRLEnv):
         self._randomize_joint_friction(env_ids)
         self._randomize_gyro_bias(env_ids)
         self._randomize_imu_mount_bias(env_ids)
+        self._imu_filt_reset[env_ids_t] = True
         self._randomize_base_mass(env_ids)
         self._randomize_friction(env_ids)
         # Fresh, independent push countdown for these envs -- see
