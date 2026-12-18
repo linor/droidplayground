@@ -77,6 +77,8 @@ def parse_args():
     ap.add_argument("--config", default="robot_config_qmini_walk_stage13.json")
     ap.add_argument("--poses", default=",".join(POSES), help="comma-separated, from: " + ", ".join(POSES))
     ap.add_argument("--seconds", type=float, default=6.0, help="recording per pose")
+    ap.add_argument("--tag", default="", help="added to the log names, e.g. 'weight_front'")
+    ap.add_argument("--note", default="", help="free text stored in the summary (e.g. where an added weight sits)")
     ap.add_argument("--log-dir", default="logs")
     ap.add_argument("--dry-run", action="store_true")
     return ap.parse_args()
@@ -108,7 +110,7 @@ def main():
 
     log_dir = Path(args.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
-    stem = log_dir / f"hang_test_{time.strftime('%Y%m%d_%H%M%S')}"
+    stem = log_dir / f"hang_test_{time.strftime('%Y%m%d_%H%M%S')}{'_' + args.tag if args.tag else ''}"
     logger = logging.getLogger("hang_test")
     logger.setLevel(logging.INFO)
     logger.propagate = False
@@ -132,7 +134,7 @@ def main():
     w.writerow(["t_wall", "pose"] + [f"target_deg_{j}" for j in FP.JOINTS] + [f"actual_deg_{j}" for j in FP.JOINTS]
                + [f"tau_out_{j}" for j in FP.JOINTS] + [f"obs_imu_gravity_{a}" for a in "xyz"]
                + [f"obs_imu_ang_vel_{a}" for a in "xyz"])
-    summary = {"config": args.config, "imu_mount_pitch_deg": cfg.imu_mount_pitch_deg,
+    summary = {"tag": args.tag, "note": args.note, "config": args.config, "imu_mount_pitch_deg": cfg.imu_mount_pitch_deg,
                "imu_mount_roll_deg": cfg.imu_mount_roll_deg, "rest": rest, "poses": {}}
     try:
         rig.calibrate()
