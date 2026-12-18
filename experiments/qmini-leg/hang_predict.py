@@ -114,9 +114,9 @@ def compare(args):
         line = f"{p:8s} {np.round(c * 1000, 1)!s:>26s} {pp:+7.2f} {pr:+7.2f}"
         if p in rob:
             r = rob[p]
-            lv, lr = r.get("level_pitch_deg"), r.get("level_roll_deg")
-            # the level reads a top tilted back as NEGATIVE (floor test 12-16: -5.0 = 5 deg back)
-            body_lv = None if lv is None else -lv - TOP_PLATE_PITCH_DEG
+            # level: top tilt, + = back (hang_test.py from 2026-12-18 stores it with the typed direction)
+            lv, lr = r.get("level_top_pitch_back_deg"), r.get("level_roll_left_deg")
+            body_lv = None if lv is None else lv - TOP_PLATE_PITCH_DEG
             lv_txt = "-" if body_lv is None else f"{body_lv:+.2f}"
             lr_txt = "-" if lr is None else f"{lr:+.2f}"
             line += f" | {r['pitch_deg']:+7.2f} {r['roll_deg']:+7.2f} {lv_txt:>18s} {lr_txt:>10s}"

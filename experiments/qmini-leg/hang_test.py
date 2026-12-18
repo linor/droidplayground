@@ -49,6 +49,25 @@ POSES = {
 }
 
 
+def parse_level(text, pos_words, neg_words):
+    """'6.2 f' / '-6.2 hanging forward' / '0.2 left lowest' -> (value, raw text). The direction word
+    decides the sign when present (the level's own sign depends on which way it is placed);
+    without one the number is taken as typed."""
+    import re
+    if not text:
+        return None, text
+    m = re.search(r"[-+]?\d+(?:[.,]\d+)?", text)
+    if not m:
+        return None, text
+    v = float(m.group(0).replace(",", "."))
+    t = text.lower()
+    if any(wd in t for wd in pos_words):
+        v = abs(v)
+    elif any(wd in t for wd in neg_words):
+        v = -abs(v)
+    return v, text
+
+
 def pose_targets(rest: dict, name: str) -> dict:
     return {j: rest[j] + POSES[name].get(j, 0.0) for j in FP.JOINTS}
 
@@ -175,19 +194,20 @@ def main():
                         p, rec["pitch_deg"], rec["pitch_std"], rec["roll_deg"], rec["roll_std"])
             if max(rec["pitch_std"], rec["roll_std"]) > 1.0:
                 logger.warning("[%s] it was still swinging (std > 1 deg) -- the mean is less reliable", p)
-            lvl = rig.hold_until_enter(goal, f"[{p}] Digital level on top, front-back: type the reading AS SHOWN, "
-                                             f"with its sign (on the floor test it showed -5.0 with the top tilted "
-                                             f"back), Enter = skip: ")
-            try:
-                rec["level_pitch_deg"] = float(lvl) if lvl else None
-            except ValueError:
-                rec["level_pitch_deg"] = None
-            lvl = rig.hold_until_enter(goal, f"[{p}] Level left-right, as shown (say which side is down if it "
-                                             f"shows no sign -- note it in the log), Enter = skip: ")
-            try:
-                rec["level_roll_deg"] = float(lvl) if lvl else None
-            except ValueError:
-                rec["level_roll_deg"] = None
+            lvl = rig.hold_until_enter(goal, f"[{p}] Digital level on top, front-back: the size and which way the "
+                                             f"TOP tilts, e.g. '6.2 f' (front lower) or '4.1 b' (back lower); "
+                                             f"Enter = skip: ")
+            # + = top tilted back (the IMU's pitch convention)
+            rec["level_top_pitch_back_deg"], rec["level_pitch_text"] = parse_level(
+                lvl, ("b", "back", "rear"), ("f", "front", "forward"))
+            lvl = rig.hold_until_enter(goal, f"[{p}] Level left-right: size and which side is LOWER, e.g. '0.2 l' "
+                                             f"or '0.2 r'; Enter = skip: ")
+            # + = left side lower (the IMU's roll convention)
+            rec["level_roll_left_deg"], rec["level_roll_text"] = parse_level(
+                lvl, ("l", "left"), ("r", "right"))
+            logger.info("[%s] level: top %s deg (+ = back, typed %r), left-right %s deg (+ = left lower, typed %r)",
+                        p, rec["level_top_pitch_back_deg"], rec["level_pitch_text"],
+                        rec["level_roll_left_deg"], rec["level_roll_text"])
             summary["poses"][p] = rec
             Path(f"{stem}_summary.json").write_text(json.dumps(summary, indent=2))
         if not rig.stop:
