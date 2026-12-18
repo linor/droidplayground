@@ -25,6 +25,9 @@ parser.add_argument("--t0", type=float, default=0.0); parser.add_argument("--t1"
 parser.add_argument("--friction", type=float, default=0.36)
 parser.add_argument("--k", type=float, default=None); parser.add_argument("--zeta", type=float, default=None)
 parser.add_argument("--envs", type=int, default=4)
+parser.add_argument("--keep-sole-material", action="store_true", help="skip the env's friction randomization (it drops the "
+                    "sole's compliant DAMPING, see cfg.foot_sole_friction); the feet keep the USD sole material with "
+                    "friction --friction and damping --zeta (default the cfg's)")
 parser.add_argument("--pitch-hold", type=float, default=0.0, help="virtual rope: body pitch torque gain (N m/rad) "
                     "pulling the sim pitch onto the CSV's pitch; roll stays free. Open loop the sim tips back without it.")
 parser.add_argument("--pitch-sign", type=float, default=1.0)
@@ -122,7 +125,11 @@ def run(env_cfg, agent_cfg):
     if args.torsional is not None: env_cfg.foot_torsional_patch_radius = args.torsional
     if args.yaw_friction is not None: env_cfg.foot_yaw_friction_nm = args.yaw_friction
     if args.zeta is not None: env_cfg.foot_contact_damping_ratio = args.zeta
+    if args.keep_sole_material: env_cfg.foot_sole_friction = args.friction
     env = gym.make(args.task, cfg=env_cfg); u = env.unwrapped; r = u.robot
+    if args.keep_sole_material:
+        u._randomize_friction = lambda env_ids: None
+        print(f"[REPLAY] friction randomization skipped: sole material friction {args.friction}, damping ratio {env_cfg.foot_contact_damping_ratio}", flush=True)
     if args.torsional is not None:
         from pxr import PhysxSchema
         import omni.usd

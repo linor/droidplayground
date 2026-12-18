@@ -598,6 +598,15 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # materials); None = rigid contact.
     foot_contact_stiffness: float | None = 4000.0
     foot_contact_damping_ratio: float = 0.5
+    # NOTE (2026-12-18): the per-episode friction randomization
+    # (_randomize_friction) rewrites every robot shape's PhysX material from
+    # (static, dynamic, restitution) only; PhysX encodes the compliant
+    # stiffness as restitution -k, so the stiffness survives but the DAMPING
+    # does not -- every run so far had undamped soles (floor probe: damping
+    # ratio 0 / 0.02 / 0.5 bit-identical once randomized). Friction of the
+    # USD sole material itself (x ground 1.0, "multiply"), which only holds
+    # while the randomization is off (eval tools: --keep-sole-material).
+    foot_sole_friction: float = 0.5
     # PhysX TORSIONAL friction on the feet (2026-12-15): radius (m) of the
     # contact patch used for rotational friction about the contact normal
     # (PhysxCollisionAPI torsionalPatchRadius / minTorsionalPatchRadius).
@@ -4533,7 +4542,7 @@ class QminiLegEnv(DirectRLEnv):
         if self.cfg.foot_contact_stiffness is not None:
             k = float(self.cfg.foot_contact_stiffness)
             sole_cfg = RigidBodyMaterialCfg(
-                static_friction=0.5, dynamic_friction=0.5, restitution=0.0,
+                static_friction=self.cfg.foot_sole_friction, dynamic_friction=self.cfg.foot_sole_friction, restitution=0.0,
                 compliant_contact_stiffness=k,
                 compliant_contact_damping=self.cfg.foot_contact_damping_ratio * 2.0 * math.sqrt(k * 6.0),
             )

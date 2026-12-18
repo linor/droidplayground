@@ -53,6 +53,11 @@ parser.add_argument("--imu-pitch-bias", type=float, default=0.0,
 parser.add_argument("--imu-filter", type=float, default=0.02,
                     help="cfg.imu_filter_accel_weight: model the robot IMU's complementary filter in the recorded "
                          "gravity_obs (0 = off, gravity_obs = true gravity); the obs noise and gyro bias are off")
+parser.add_argument("--usd", default=None, help="override the robot USD (e.g. other foot collision shapes)")
+parser.add_argument("--keep-sole-material", action="store_true",
+                    help="skip the per-episode friction randomization, which rewrites every shape's PhysX material "
+                         "from (static, dynamic, restitution) only and so drops the sole's compliant DAMPING; the "
+                         "feet keep the USD sole material (friction 0.5 x ground 1.0, cfg stiffness AND damping)")
 parser.add_argument("--settle-s", type=float, default=2.0, help="standing at the rest pose before the schedule")
 parser.add_argument("--out", default=None, help="default: logs/floor_probe_sim_<timestamp>.npz")
 from isaaclab.app import AppLauncher  # noqa: E402
@@ -107,8 +112,14 @@ def run(env_cfg, agent_cfg):
             val = {**old, **val}
         setattr(env_cfg, key, val)
         print(f"[FP-SIM] cfg.{key} = {val!r} (was {old!r})", flush=True)
+    if args.usd:
+        env_cfg.robot_cfg.spawn.usd_path = os.path.abspath(args.usd)
+        print(f"[FP-SIM] robot USD override: {env_cfg.robot_cfg.spawn.usd_path}", flush=True)
     env = gym.make(args.task, cfg=env_cfg)
     u = env.unwrapped
+    if args.keep_sole_material:
+        u._randomize_friction = lambda env_ids: None
+        print("[FP-SIM] friction randomization skipped: USD sole material (incl. damping) kept", flush=True)
     r = u.robot
     dev = u.device
     env.reset()
@@ -209,7 +220,8 @@ def run(env_cfg, agent_cfg):
         settings=json.dumps({"k": u.cfg.foot_contact_stiffness, "friction": args.friction,
                              "yaw_friction": u.cfg.foot_yaw_friction_nm, "kp_scale": args.kp_scale, "set": args.set,
                              "zero_offset": zoff, "imu_pitch_bias": args.imu_pitch_bias,
-                             "imu_filter": args.imu_filter,
+                             "imu_filter": args.imu_filter, "usd": args.usd,
+                             "keep_sole_material": args.keep_sole_material,
                              "physics_dt": pdt, "decimation": dec}),
         joints=np.array(FP.JOINTS), tick_test=np.array([t[0] for t in TICKS]), tick_label=np.array([t[1] for t in TICKS]),
         tick_seg=np.array([t[2] for t in TICKS]), tick_extra=np.array([np.nan if t[3] is None else t[3] for t in TICKS]),
