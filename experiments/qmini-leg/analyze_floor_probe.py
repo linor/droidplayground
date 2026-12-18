@@ -198,7 +198,13 @@ def metrics(run: Run, plan: dict, lib: FP.Library) -> dict:
                 sgn = 1.0 if sway[np.argmax(np.abs(sway))] >= 0 else -1.0
                 # rocking left over in the pause after the step: roll rms about its mean
                 ring = float(np.std(run.roll[nxt])) if len(nxt) else np.nan
-                rec = {"lift_cm": 100 * max(lift), "roll_pk": float(sgn * np.max(sgn * roll)), "ring": ring,
+                # body yaw twist over the step and its pause (peak-to-peak, deg) and the hip yaw
+                # joints' own swing in that time (robot: twist below the encoders shows as twist >> hip)
+                jj = np.concatenate([ii, nxt])
+                yaw_ang = np.cumsum(run.yawrate[jj]) * dt
+                hy = run.actual[jj][:, jy]
+                rec_tw = {"twist": float(yaw_ang.max() - yaw_ang.min()), "hip_yaw_pp": float((hy.max(0) - hy.min(0)).mean())}
+                rec = {"lift_cm": 100 * max(lift), "roll_pk": float(sgn * np.max(sgn * roll)), "ring": ring, **rec_tw,
                        "yaw_deg": float(np.sum(run.yawrate[np.concatenate([ii, nxt])]) * dt),
                        "pitch": float(run.pitch[ii].mean()), "fell": bool((run.tilt[ii] > 30).any())}
                 if run.true_lift is not None:
@@ -259,6 +265,7 @@ def main():
                     row(f"{tag} roll lean peak (deg)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "roll_pk", s, sd))
                     row(f"{tag} roll rocking after (rms)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "ring", s, sd))
                     row(f"{tag} yaw per step (deg)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "yaw_deg", s, sd))
+                    row(f"{tag} yaw twist p-p / hip yaw p-p", lambda x, s=scale, sd=side: (fmt_steps(x["steps"], "twist", s, sd).strip() + "/" + fmt_steps(x["steps"], "hip_yaw_pp", s, sd).strip()))
                     row(f"{tag} pitch mean (deg)", lambda x, s=scale, sd=side: fmt_steps(x["steps"], "pitch", s, sd))
 
 
