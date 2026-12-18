@@ -3179,6 +3179,14 @@ class QminiLegEnvCfg(DirectRLEnvCfg):
     # the reference 1.3). That jolt is what makes the walk look mechanical.
     body_rate_penalty_weight: float = 0.0
     body_rate_margin_dps: float = 30.0
+    # Yaw wobble (2026-12-18): the body's yaw rate minus the commanded turn
+    # rate, penalized quadratically (per (rad/s)^2) above the margin. On the
+    # robot the body twists ~20 deg/s rms per step (0.5-3 Hz band of the
+    # yaw rate) at zero command and in turns -- the feet slip on the floor
+    # (mu ~0.35) -- which makes turning feel jerky; body_rate_penalty only
+    # covers roll and pitch. 0 = off.
+    yaw_wobble_penalty_weight: float = 0.0
+    yaw_wobble_margin_dps: float = 15.0
     # Per-SHAPE friction spread (2026-10-18): each collision shape's friction
     # is the env's sampled value x uniform(1 - s, 1 + s), independently -- so
     # the two feet differ. 0 = all shapes equal (as before).
@@ -3918,6 +3926,32 @@ class QminiWalkStage24EnvCfg(QminiWalkStage23EnvCfg):
     model_676999 (hardware-tested)."""
     imu_filter_accel_weight: float | None = 0.02
     imu_gyro_bias_range_deg_s: float = 1.5
+
+
+@configclass
+class QminiWalkStage25EnvCfg(QminiWalkStage24EnvCfg):
+    """Stage 25 (2026-12-18): turn smoothly on a slippery floor.
+    Stage 24 on the robot (control_loop_20261218_104214): turns both ways
+    (+0.31/-0.22 rad/s for +-0.29), smoother, but turning feels jerky. The
+    body twists ~20-23 deg/s rms per step (0.5-3 Hz band of the yaw rate)
+    at zero command and in turns, the sim 5-13 at friction 1.0; the mean
+    turn rate matches. The twist is below the hip yaw encoders (floor
+    probe: hip yaw 0.1 deg while the body twists ~2 deg per step): the
+    feet slip (user: visibly; TPU 65A soles since 12-01; pull test mu
+    0.30-0.36). The floor-probe twist matches sim friction ~0.35-0.4 (1.0:
+    0.3 deg, 0.5: 1.2, 0.3: 2.3, robot 1.8-2.2); stage 16's mu-1.0 landing
+    fit does not hold on the stage-24 log (damped 0.36 fits best there).
+    So: friction 0.25-1.0 -> 0.25-0.7, and a yaw-wobble penalty (yaw rate
+    minus commanded turn rate above 15 deg/s, per (rad/s)^2). Weight: the
+    stage-24 policy (cmd_terms, friction 0.35 / 0.7) costs 0.014-0.052 per
+    step at weight 1 (wobble mean 13-19 deg/s, over the margin 35-52 % of
+    the time; body_rate_penalty 0.07-0.11); 6 puts it at 0.08-0.31, the
+    size of the body-rate term. The planted-foot lift penalty (double-step
+    pops) is lower at 0.35 than at 0.7 (0.001-0.007 vs 0.006-0.020).
+    Resume on stage-24 model_716998 (hardware-tested)."""
+    friction_randomization_range: tuple[float, float] = (0.25, 0.7)
+    yaw_wobble_penalty_weight: float = 6.0
+    yaw_wobble_margin_dps: float = 15.0
 
 class QminiLegEnv(DirectRLEnv):
     cfg: QminiLegEnvCfg
@@ -5127,6 +5161,10 @@ class QminiLegEnv(DirectRLEnv):
         base_rate = self.robot.data.root_ang_vel_b[:, :2]          # about base +X (left) = pitch rate, +Y (rear) = roll rate
         rate_excess = torch.clamp(base_rate.abs() - math.radians(self.cfg.body_rate_margin_dps), min=0.0)
         body_rate_penalty = self.cfg.body_rate_penalty_weight * (rate_excess ** 2).sum(-1)
+        cmd_wz = self._cmd[:, 2] if self._gait_lib is not None else torch.zeros_like(base_rate[:, 0])
+        yaw_wobble = (self.robot.data.root_ang_vel_b[:, 2] - cmd_wz).abs()
+        yaw_wobble_excess = torch.clamp(yaw_wobble - math.radians(self.cfg.yaw_wobble_margin_dps), min=0.0)
+        yaw_wobble_penalty = self.cfg.yaw_wobble_penalty_weight * yaw_wobble_excess ** 2
 
         # Foot-height swing reward -- see cfg.foot_swing_reward_weight's
         # comment for the full rationale. left/right_swing_target is how
@@ -5493,6 +5531,7 @@ class QminiLegEnv(DirectRLEnv):
             - roll_bias_penalty
             - roll_rock_penalty
             - body_rate_penalty
+            - yaw_wobble_penalty
             - swing_symmetry_penalty
         )
 
@@ -5540,6 +5579,9 @@ class QminiLegEnv(DirectRLEnv):
             "motion/body_pitch_rate_dps": torch.rad2deg(base_rate[:, 0].abs()).mean(),
             "motion/body_roll_rate_dps": torch.rad2deg(base_rate[:, 1].abs()).mean(),
             "motion/body_rate_over_margin_frac": (rate_excess > 0).any(-1).float().mean(),
+            "tracking/yaw_wobble_penalty": yaw_wobble_penalty.mean(),
+            "motion/yaw_wobble_dps": torch.rad2deg(yaw_wobble).mean(),
+            "motion/yaw_wobble_over_margin_frac": (yaw_wobble_excess > 0).float().mean(),
             "orientation/roll_rock_deg": torch.rad2deg(roll_rock).mean(),               # mean |roll - its cycle average|
             "tracking/rate_clamp_frac": self._rate_clamped.float().mean(),
             "orientation/pitch_deg": torch.rad2deg(body_pitch).mean(),                # signed, + = back
