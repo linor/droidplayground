@@ -80,9 +80,11 @@ def load_csv(path: str) -> Run:
     rows = list(csv.DictReader(open(path)))
     f = lambda k: np.array([float(r[k]) if r[k] != "" else np.nan for r in rows])
     arr = lambda pre: np.stack([f(f"{pre}{j}") for j in FP.JOINTS], axis=1)
+    # output-side torque (sim convention) when logged (2026-12-18+), else the raw rotor-side estimate
+    tau = arr("tau_out_") if f"tau_out_{FP.JOINTS[0]}" in rows[0] else arr("tau_")
     return Run(Path(path).stem, np.array([r["test"] for r in rows]), np.array([r["label"] for r in rows]),
                np.array([int(r["seg"]) for r in rows]), f("extra"), arr("target_deg_"), arr("actual_deg_"),
-               arr("tau_"), np.stack([f(f"obs_imu_gravity_{a}") for a in "xyz"], 1),
+               tau, np.stack([f(f"obs_imu_gravity_{a}") for a in "xyz"], 1),
                np.stack([f(f"obs_imu_ang_vel_{a}") for a in "xyz"], 1))
 
 

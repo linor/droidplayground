@@ -270,6 +270,13 @@ class RobotConfig:
     # degrees ADDED to the reported pitch (+ = back) and roll (+ = left).
     imu_mount_pitch_deg: float = 0.0
     imu_mount_roll_deg: float = 0.0
+    # Gyro bias calibration at startup (2026-12-18, see
+    # ImuSensor.calibrate_gyro_bias): measured with the robot still on its
+    # stand during the motor calibration and subtracted from every read;
+    # fallback (robot frame, deg/s) if it moved. Off = old behaviour.
+    imu_gyro_bias_calibration: bool = False
+    imu_gyro_bias_fallback_dps: Optional[list] = None
+    imu_gyro_bias_max_std_dps: float = 0.5
     # Abort when the filtered body tilt (from vertical) exceeds this.
     max_tilt_deg: float = 40.0
     # Joint-limit CLAMP (2026-10-07): a policy target slightly past a
@@ -325,6 +332,9 @@ class RobotConfig:
             imu_axis_remap=raw.get("imu_axis_remap"),
             imu_mount_pitch_deg=raw.get("imu_mount_pitch_deg", 0.0),
             imu_mount_roll_deg=raw.get("imu_mount_roll_deg", 0.0),
+            imu_gyro_bias_calibration=raw.get("imu_gyro_bias_calibration", False),
+            imu_gyro_bias_fallback_dps=raw.get("imu_gyro_bias_fallback_dps"),
+            imu_gyro_bias_max_std_dps=raw.get("imu_gyro_bias_max_std_dps", 0.5),
             max_tilt_deg=raw.get("max_tilt_deg", 40.0),
             joint_limit_clamp_margin_deg=raw.get("joint_limit_clamp_margin_deg", 1.0),
             joint_limit_abort_excess_deg=raw.get("joint_limit_abort_excess_deg", 5.0),
@@ -607,9 +617,14 @@ class MotorReading:
     output_pos_rad: float   # calibrated, direction-corrected, output-side
     output_vel_rad_s: float
     raw_rotor_pos_rad: float
-    torque_est_nm: float
+    torque_est_nm: float    # the motor's own estimate, ROTOR side, motor direction (raw SDK tau)
     temperature: Optional[float] = None
     error_flag: Optional[int] = None
+    # torque_est_nm on the OUTPUT side in the policy/sim joint convention
+    # (x gear ratio x direction, like the angles) -- comparable with the
+    # sim's applied_torque (2026-12-18: the raw value was ~5-6x smaller
+    # than the sim's and sign-flipped on some joints).
+    torque_out_nm: float = float("nan")
 
 
 class SafetyAbort(Exception):
@@ -728,6 +743,7 @@ class MotorBus:
             torque_est_nm=getattr(data, "tau", 0.0),
             temperature=getattr(data, "temp", None),
             error_flag=getattr(data, "merror", None),
+            torque_out_nm=getattr(data, "tau", 0.0) * gear_ratio * self._direction(joint),
         )
 
     def wrap_window_deg(self, joint: JointConfig) -> float:
@@ -879,6 +895,7 @@ class MotorBus:
                 torque_est_nm=getattr(data, "tau", 0.0),
                 temperature=getattr(data, "temp", None),
                 error_flag=getattr(data, "merror", None),
+                torque_out_nm=getattr(data, "tau", 0.0) * gear_ratio * direction,
             )
         return readings
 
@@ -1542,6 +1559,11 @@ class Deployment:
                     "reference was recorded (then re-record with --record-stand-pose).",
                     self.robot_cfg.stand_pose_warn_deg, ", ".join(f"{n} {d:+.2f}" for n, d in off.items()),
                 )
+
+        if self.robot_cfg.imu_gyro_bias_calibration and getattr(self, "imu", None) is not None:
+            # the robot is still on its stand with the motors limp right now
+            self.imu.calibrate_gyro_bias(self.logger, max_std_dps=self.robot_cfg.imu_gyro_bias_max_std_dps,
+                                         fallback_dps=self.robot_cfg.imu_gyro_bias_fallback_dps)
 
         answer = input(
             "Check the table above. Enable motors and start policy? [y/N] "

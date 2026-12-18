@@ -400,6 +400,9 @@ class ImuSensor:
                 f"Options -> I2C)."
             )
         self.axis_remap = axis_remap
+        # Gyro bias (rad/s, robot frame, after remap + mount correction),
+        # subtracted from every read -- see calibrate_gyro_bias().
+        self.gyro_bias_rads = [0.0, 0.0, 0.0]
         self.mount_pitch_deg = mount_pitch_deg
         self.mount_roll_deg = mount_roll_deg
         self._mount = mount_correction_matrix(mount_pitch_deg, mount_roll_deg)
@@ -471,7 +474,8 @@ class ImuSensor:
 
         return ImuReading(
             accel_robot_mps2=_apply(self._mount, remap_to_robot_frame(accel_chip, self.axis_remap)),
-            gyro_robot_rads=_apply(self._mount, remap_to_robot_frame(gyro_chip, self.axis_remap)),
+            gyro_robot_rads=[g - b for g, b in zip(_apply(self._mount, remap_to_robot_frame(gyro_chip, self.axis_remap)),
+                                                   self.gyro_bias_rads)],
             accel_chip_mps2=accel_chip,
             gyro_chip_rads=gyro_chip,
             accel_read_ms=accel_ms,
@@ -479,6 +483,46 @@ class ImuSensor:
             accel_read_retries=accel_retries,
             gyro_read_retries=gyro_retries,
         )
+
+    def calibrate_gyro_bias(self, logger=None, samples: int = 100, period_s: float = 0.01,
+                            max_std_dps: float = 0.5, max_abs_dps: float = 5.0,
+                            fallback_dps: Optional[Sequence[float]] = None) -> list:
+        """Measure the gyro bias with the robot STILL (on its stand, motors
+        limp) and subtract it from every later read. The complementary filter
+        turns a gyro bias b into a constant tilt error of b x (dt / weight) =
+        b x 1 s, so an uncorrected bias shows up as an IMU "mount" offset
+        (2026-12-18: robot x +1.07 / y +0.32 / z +0.72 deg/s -> pitch read
+        1.07 deg forward, roll 0.32 left). If the robot moves (per-axis std
+        above max_std_dps) or the bias is implausible, fallback_dps (robot
+        frame, deg/s) is used instead, or no correction. Returns the bias
+        used, deg/s. Resets the filter."""
+        log = logger.info if logger else print
+        warn = logger.warning if logger else print
+        self.gyro_bias_rads = [0.0, 0.0, 0.0]
+        rows = []
+        for _ in range(samples):
+            rows.append(self.read().gyro_robot_rads)
+            time.sleep(period_s)
+        n = len(rows)
+        mean = [sum(r[i] for r in rows) / n for i in range(3)]
+        std = [math.sqrt(sum((r[i] - mean[i]) ** 2 for r in rows) / n) for i in range(3)]
+        mean_dps = [math.degrees(v) for v in mean]
+        std_dps = [math.degrees(v) for v in std]
+        if max(std_dps) <= max_std_dps and max(abs(v) for v in mean_dps) <= max_abs_dps:
+            bias_dps = mean_dps
+            log("IMU gyro bias measured (robot still, %d reads): x %+.3f y %+.3f z %+.3f deg/s "
+                "(std %.2f/%.2f/%.2f) -- subtracted from now on" % (n, *mean_dps, *std_dps))
+        elif fallback_dps is not None:
+            bias_dps = [float(v) for v in fallback_dps]
+            warn("IMU gyro bias NOT measured (moving or implausible: mean %+.2f/%+.2f/%+.2f std %.2f/%.2f/%.2f "
+                 "deg/s) -- using the config fallback %+.2f/%+.2f/%+.2f deg/s" % (*mean_dps, *std_dps, *bias_dps))
+        else:
+            bias_dps = [0.0, 0.0, 0.0]
+            warn("IMU gyro bias NOT measured (moving or implausible: mean %+.2f/%+.2f/%+.2f std %.2f/%.2f/%.2f "
+                 "deg/s) and no fallback -- no correction" % (*mean_dps, *std_dps))
+        self.gyro_bias_rads = [math.radians(v) for v in bias_dps]
+        self.reset_filter()
+        return bias_dps
 
     def reset_filter(self):
         """Forget the filtered gravity estimate: the next read bootstraps from

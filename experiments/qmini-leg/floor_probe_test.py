@@ -117,11 +117,15 @@ def main():
     w.writerow(["t_wall", "test", "label", "seg", "extra"]
                + [f"target_deg_{j}" for j in FP.JOINTS] + [f"actual_deg_{j}" for j in FP.JOINTS]
                + [f"vel_dps_{j}" for j in FP.JOINTS] + [f"tau_{j}" for j in FP.JOINTS]
+               + [f"tau_out_{j}" for j in FP.JOINTS]
                + [f"obs_imu_gravity_{a}" for a in "xyz"] + [f"obs_imu_ang_vel_{a}" for a in "xyz"]
                + ["temp_max_c", "event"])
     tilt_lim = plan["tilt_abort_deg"]
     try:
         rig.calibrate()
+        if cfg.imu_gyro_bias_calibration:            # robot still on its stand, motors limp
+            imu.calibrate_gyro_bias(logger, max_std_dps=cfg.imu_gyro_bias_max_std_dps,
+                                    fallback_dps=cfg.imu_gyro_bias_fallback_dps)
         if input("Robot on its stand? Enable motors and move to the rest pose? [y/N] ").strip().lower() != "y":
             logger.info("Declined, motors not enabled.")
             return
@@ -156,6 +160,7 @@ def main():
                            + [f"{math.degrees(readings[j].output_pos_rad):.4f}" for j in FP.JOINTS]
                            + [f"{math.degrees(readings[j].output_vel_rad_s):.3f}" for j in FP.JOINTS]
                            + [f"{readings[j].torque_est_nm:.4f}" for j in FP.JOINTS]
+                           + [f"{readings[j].torque_out_nm:.4f}" for j in FP.JOINTS]
                            + [f"{v:.6f}" for v in gravity] + [f"{v:.6f}" for v in gyro]
                            + [max(temps) if temps else "", event])
                 event = ""

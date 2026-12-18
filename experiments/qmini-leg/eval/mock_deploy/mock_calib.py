@@ -64,6 +64,8 @@ class FakeImu:
     def __init__(self, *a, **k): self.axis_remap = k.get("axis_remap"); self.last_diagnostics = None
     def read_robot_frame(self): return (0.0, 0.0, -1.0), (0.0, 0.0, 0.0)
     def reset_filter(self): pass
+    def calibrate_gyro_bias(self, logger=None, **k):
+        (logger.info if logger else print)("FakeImu: gyro bias calibration (mock: 0/0/0 deg/s)"); return [0.0, 0.0, 0.0]
 imu_sensor.ImuSensor = FakeImu
 import robot_deploy as rd
 from pathlib import Path
